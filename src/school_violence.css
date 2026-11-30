@@ -115,3 +115,8 @@
 .sv2-way h4 { font-size: 13.5px; margin: 0; }
 .sv2-way textarea { width: 100%; padding: 8px 10px; border: 1px solid var(--border-md); border-radius: 6px; font-size: 13px; background: var(--card); color: var(--text); font-family: inherit; resize: vertical; }
 @media (max-width: 1180px) { .sv2-two { grid-template-columns: 1fr; } }
+
+.sv2-legend { border: 1px solid var(--border-md); border-radius: 8px; padding: 8px 12px; margin-bottom: 12px; background: var(--bg2); }
+.sv2-legend summary { cursor: pointer; font-size: 13px; font-weight: 600; }
+.sv2-legend div { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 8px; font-size: 13px; }
+.sv2-legend b { display: inline-block; min-width: 18px; text-align: center; background: var(--accent-l); color: var(--accent-d); border-radius: 4px; padding: 0 4px; margin-right: 3px; }

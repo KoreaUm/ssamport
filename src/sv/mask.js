@@ -90,13 +90,33 @@
     const map = {}; legacyCodes(students).forEach(({ code, name }) => { map[code] = name; }); codesFor(students).forEach(({ code, name }) => { map[code] = name; });
     // 학교·직접 추가한 가릴 말도 원래 말로 되돌린다(같은 기호면 먼저 나온 긴 말을 쓴다).
     (terms || []).filter(t => t.kind !== 'given').forEach(t => { if (!map[t.code] || map[t.code].length < t.text.length) map[t.code] = t.text; });
-    return String(text || '').replace(/\[?(학생[A-Z]{1,2}(?![A-Za-z])|피해관련[A-Z]|가해관련\d+|쌍방관련\d+|목격학생\d+|관련학생\d+)\]?|\[(학교\d+|가린말\d+)\]/g, (m, a, b) => map[a || b] || m);
+    // 이름 뒤 조사를 받침에 맞게 고친다(장지훈와 → 장지훈과).
+    const fix = (name, rest) => {
+      const last = String(name).slice(-1).charCodeAt(0); const batchim = last >= 0xac00 && last <= 0xd7a3 && (last - 0xac00) % 28 !== 0;
+      const rules = batchim ? [['랑', '이랑'], ['와', '과'], ['는', '은'], ['가', '이'], ['를', '을'], ['야', '아']] : [['이랑', '랑'], ['과', '와'], ['은', '는'], ['을', '를'], ['아', '야']];
+      if (!batchim && rest === '이') return '가';
+      const hit = rules.find(([from]) => rest.startsWith(from) && !(batchim && from === '랑' && rest.startsWith('이랑')));
+      return hit ? hit[1] + rest.slice(hit[0].length) : rest;
+    };
+    const swap = (src, re, pick) => src.replace(new RegExp('(?:' + re.source + ')([가-힣]{0,2})', re.flags), (...a) => { const groups = a.slice(1, -2); const tail = groups[groups.length - 1] || ''; const name = pick(groups.slice(0, -1)); return name ? name + fix(name, tail) : a[0]; });
+    let out = String(text || '').replace(/학생\s([A-Z]{1,2})(?![A-Za-z0-9])/g, '학생$1');
+    out = swap(out, /\[?(학생[A-Z]{1,2}(?![A-Za-z])|피해관련[A-Z]|가해관련\d+|쌍방관련\d+|목격학생\d+|관련학생\d+)\]?|\[?(학교\d+|가린말\d+)\]?/g, g => map[g[0] || g[1]]);
+    // AI가 '[학생I]' 대신 'I'처럼 알파벳만 남겨 답하는 경우가 있다.
+    // 다른 영문·숫자와 붙어 있지 않은 한두 글자 대문자가 이 사안의 학생 기호와 맞을 때만 되돌린다(PC방, A4 등은 그대로).
+    out = swap(out, /(?<![A-Za-z0-9])\[?([A-Z]{1,2})\]?(?![A-Za-z0-9])/g, g => map['학생' + g[0]]);
+    return out;
+  }
+
+  // 화면에 보여 줄 기호 대응표(이 PC 안에서만). 알파벳 순.
+  function legend(students) {
+    return codesFor(students).slice().sort((a, b) => a.code.length - b.code.length || a.code.localeCompare(b.code)).map(c => ({ code: c.code, letter: c.code.replace('학생', ''), name: c.name, role: c.role }));
   }
 
   // AI에게 주는 요약 지시문. 앱 안 AI 호출과 '프롬프트 복사'(무료 웹 AI용)가 같은 글을 쓴다.
   const SUMMARY_PROMPT = [
   '당신은 학교폭력 책임교사를 돕는 문서 정리 도우미입니다. 아래는 학생들이 직접 쓴 작성 확인서입니다.',
-  '학생 이름·학교·연락처는 [학생A], [학생B], [학교1] 같은 기호로 가려져 있습니다. 기호를 그대로 쓰고, 실제 이름을 추측하거나 만들지 마세요.',
+  '학생 이름·학교·연락처는 [학생A], [학생B], [학교1] 같은 기호로 가려져 있습니다. 실제 이름을 추측하거나 만들지 마세요.',
+  '학생을 가리킬 때는 반드시 대괄호까지 포함해 [학생A], [학생B]처럼 받은 기호를 그대로 쓰세요. "A", "학생 A", "A학생"처럼 줄여 쓰지 마세요. 그래야 교사가 실제 이름으로 되돌릴 수 있습니다.',
   '기호의 알파벳 순서는 아무 의미가 없습니다. 누가 신고했는지, 누가 피해자·가해자인지 알려 주지 않았으니 짐작하지 마세요.',
   '',
   '[가장 중요한 원칙: 중립]',
@@ -139,5 +159,5 @@
     return out;
   }
 
-  return { SUMMARY_PROMPT, balanceCheck, codesFor, buildTerms, mask, leftovers, unmask };
+  return { legend, SUMMARY_PROMPT, balanceCheck, codesFor, buildTerms, mask, leftovers, unmask };
 });

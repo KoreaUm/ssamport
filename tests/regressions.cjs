@@ -466,7 +466,14 @@ test('statement summaries hide every related student name before anything leaves
   assert.equal(M.unmask('[가해관련1]이 [피해관련A]를 밀었고 목격학생1이 봄',students),'이서준이 김민수를 밀었고 최하은이 봄');
   assert.equal(M.unmask('[가린말1]이라고 부름, [학교1] 앞',students,terms),'짱구이라고 부름, 행복중학교 앞');
   // 앱 안 요약과 '프롬프트 복사'가 같은 지시문을 쓰고, 지시문에 기호를 그대로 쓰라는 말이 있어야 붙여넣은 답을 되돌릴 수 있다.
-  assert(M.SUMMARY_PROMPT.includes('기호를 그대로 쓰고'));
+  assert(M.SUMMARY_PROMPT.includes('대괄호까지 포함해'));
+  // AI가 '[학생I]' 대신 'I'처럼 알파벳만 남겨도 되돌리고, 조사도 이름에 맞춘다. PC방·A4 같은 말은 그대로 둔다.
+  const nine='김민수 이서준 박지호 최예준 정도윤 강시우 조하준 윤주원 장지훈'.split(' ').map((n,i)=>({role:i?'가해관련':'피해관련',name:n}));
+  const L=Object.fromEntries(M.legend(nine).map(x=>[x.letter,x.name]));
+  const got=M.unmask('I와 C는 H·B 등과 PC방에서 A4 용지를 봄. 학생 D가 말함',nine);
+  assert(got.startsWith(L.I+(L.I.endsWith('훈')||L.I.endsWith('준')?'과':'와')),got);
+  assert(got.includes(L.H+'·'+L.B)&&got.includes('PC방에서 A4 용지')&&got.includes(L.D),got);
+  assert.equal(M.unmask('C는 정민이 봄',[{role:'피해관련',name:'김민준'}]).includes('김민준'),false,'명단에 없는 알파벳은 그대로');
   assert(read('main.js').includes("require('./src/sv/summarize')"));
   assert(read('src/sv/summarize.js').includes("const { SUMMARY_PROMPT } = require('./mask')"));
   assert.equal(M.unmask('**요약** 피해관련A가 가해관련2에게',students),'**요약** 김민수가 박지에게');

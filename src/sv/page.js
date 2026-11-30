@@ -289,6 +289,7 @@
     const res = stmt.result; const d = res.data; const box = $('.sv2-result'); if (!box) return;
     const list = (a, f) => (Array.isArray(a) ? a : []).map(f).join('');
     box.innerHTML = `<section class="card sv2-card"><h3>④ 요약 결과 <small>${res.engine === 'cloud' ? '클라우드 AI' : res.engine === 'paste' ? '붙여넣은 답' : '로컬 AI'} · 기호를 실제 이름으로 바꿔 표시합니다(이 PC 안에서만).</small></h3>
+      ${(() => { const lg = M.legend(res.who || cur().students || []); return lg.length ? `<details class="sv2-legend" open><summary>기호 대응표 (이 PC에서만 보입니다)</summary><div>${lg.map(x => `<span><b>${esc(x.letter)}</b> ${esc(x.name)}${roleTag(x.role) ? `(${esc(roleTag(x.role))})` : ''}</span>`).join('')}</div><p class="sv2-note">AI가 [학생A] 대신 A처럼 알파벳만 써도 위 표대로 바꿉니다. 잘못 바뀐 곳이 없는지 확인해 주세요.</p></details>` : ''; })()}
       ${d ? `${(() => { const w = M.balanceCheck(d, res.nums || []); return w.length ? `<div class="sv2-box warn"><h4>한쪽으로 치우쳤는지 확인해 주세요</h4>${w.map(t => `<p>${esc(real(t))}</p>`).join('')}<p>요약을 직접 고치거나, 다시 요약해 보세요.</p></div>` : (res.nums || []).length > 1 ? '<p class="sv2-note">모든 확인서의 진술이 요약에 들어갔습니다.</p>' : ''; })()}
       <label class="sv2-f wide"><span>접수 보고서용 요약 (고쳐 쓸 수 있습니다)</span><textarea data-sum rows="6">${esc(real(d['접수요약'] || ''))}</textarea></label>
       <div class="sv2-btns"><button class="btn btn-primary" data-act="sum-to-case">사안 내용(접수 보고서)에 넣기</button><button class="btn btn-secondary" data-act="sum-copy">요약 복사</button><button class="btn btn-secondary" data-act="issue-copy">쟁점 정리 복사(사안조사 보고서용)</button></div>
@@ -308,7 +309,7 @@
       summarize() { return summarize(el); },
       async 'copy-prompt'() {
         if (!preview || sexual()) return;
-        const text = `${M.SUMMARY_PROMPT}\n\n작성 확인서 ${preview.count}건\n\n${preview.text}\n\n위 확인서를 정리해 앞에서 말한 JSON 형식 하나로만 답하세요.`;
+        const text = `${M.SUMMARY_PROMPT}\n\n작성 확인서 ${preview.count}건\n\n${preview.text}\n\n위 확인서를 정리해 앞에서 말한 JSON 형식 하나로만 답하세요. 학생은 반드시 [학생A]처럼 대괄호와 '학생'까지 그대로 쓰세요.`;
         // 붙여넣은 답을 되돌릴 때 쓰도록, 복사한 순간의 학생 순서·가릴 말을 저장해 둔다.
         stmt.pending = { who: preview.who, terms: preview.terms.map(t => ({ text: t.text, code: t.code, kind: t.kind })), nums: sentNumbers() }; saveStmt();
         await api.writeRichClipboard(text, ''); toast('프롬프트를 복사했습니다. 무료 AI 대화창에 붙여넣으세요.');
