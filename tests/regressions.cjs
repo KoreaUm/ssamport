@@ -456,6 +456,7 @@ test('statement summaries hide every related student name before anything leaves
   assert.deepEqual(M.leftovers(r.text,terms),[]);
   assert.deepEqual(M.leftovers('김민수가 그랬다',terms),['김민수','민수']);
   assert.equal(M.unmask('[가해관련1]이 [피해관련A]를 밀었고 목격학생1이 봄',students),'이서준이 김민수를 밀었고 최하은이 봄');
+  assert.equal(M.unmask('[가린말1]이라고 부름, [학교1] 앞',students,terms),'짱구이라고 부름, 행복중학교 앞');
   const main=read('main.js');
   assert(/if \(cloud && left\.length\) return \{ error/.test(main),'클라우드 전송 전 남은 이름 검사');
 });

@@ -74,9 +74,11 @@
   }
 
   // AI가 돌려준 기호를 실제 이름으로 바꾼다. 기호가 학생 기호가 아니면(전화번호 등) 그대로 둔다.
-  function unmask(text, students) {
+  function unmask(text, students, terms) {
     const map = {}; codesFor(students).forEach(({ code, name }) => { map[code] = name; });
-    return String(text || '').replace(/\[?(피해관련[A-Z]|가해관련\d+|쌍방관련\d+|목격학생\d+|관련학생\d+)\]?/g, (m, code) => map[code] || m);
+    // 학교·직접 추가한 가릴 말도 원래 말로 되돌린다(같은 기호면 먼저 나온 긴 말을 쓴다).
+    (terms || []).filter(t => t.kind !== 'given').forEach(t => { if (!map[t.code] || map[t.code].length < t.text.length) map[t.code] = t.text; });
+    return String(text || '').replace(/\[?(피해관련[A-Z]|가해관련\d+|쌍방관련\d+|목격학생\d+|관련학생\d+)\]?|\[(학교\d+|가린말\d+)\]/g, (m, a, b) => map[a || b] || m);
   }
 
   return { codesFor, buildTerms, mask, leftovers, unmask };

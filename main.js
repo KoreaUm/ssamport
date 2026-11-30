@@ -2374,8 +2374,12 @@ async function runGemini(apiKey, model, text, options = {}) {
 
   const bodyObj = {
     contents: [{ parts }],
-    generationConfig: { maxOutputTokens: 2048 },
+    // 다른 기능은 예전처럼 2048, 긴 답이 필요한 요약만 더 늘린다.
+    generationConfig: { maxOutputTokens: Math.max(2048, Number(options.maxTokens) || 0) },
   };
+  if (options.json) bodyObj.generationConfig.responseMimeType = 'application/json';
+  // 2.5 flash는 '생각'에 답 분량을 써 버려 빈 답이 올 수 있어, JSON 정리 작업에서는 생각을 끈다.
+  if (options.json && /^gemini-2\.5-flash/.test(useModel)) bodyObj.generationConfig.thinkingConfig = { thinkingBudget: 0 };
   // systemInstruction은 일부 모델만 지원 - 있을 때만 포함
   if (options.system) {
     bodyObj.systemInstruction = { parts: [{ text: options.system }] };
@@ -2405,9 +2409,9 @@ async function runGemini(apiKey, model, text, options = {}) {
     if (blockReason) {
       return { error: `Gemini 안전 필터 차단: ${blockReason}` };
     }
-    const resultText = json.candidates?.[0]?.content?.parts?.[0]?.text || '';
+    const resultText = (json.candidates?.[0]?.content?.parts || []).filter((p) => !p.thought).map((p) => p.text || '').join('') || '';
     if (!resultText && json.candidates?.[0]?.finishReason === 'MAX_TOKENS') {
-      return { error: 'Gemini 응답이 너무 깁니다. 더 간단한 이미지로 시도해 주세요.' };
+      return { error: options.json ? 'Gemini 답이 길이 제한에 걸려 잘렸습니다. 확인서 수를 나눠서 요약해 주세요.' : 'Gemini 응답이 너무 깁니다. 더 간단한 이미지로 시도해 주세요.' };
     }
     return { result: resultText };
   } catch (err) {
@@ -2432,11 +2436,11 @@ async function runOpenAiCompatible(hostname, path, extraHeaders, apiKey, model, 
   if (options.system) messages.push({ role: 'system', content: options.system });
   messages.push({ role: 'user', content: userContent });
 
-  const body = JSON.stringify({
-    model,
-    max_tokens: options.maxTokens || 1024,
-    messages,
-  });
+  const payload = { model, max_tokens: options.maxTokens || 1024, messages };
+  // gpt-oss처럼 '생각'하는 모델은 생각에 답 분량을 다 쓰면 빈 답이 온다. JSON 정리 작업에서는 생각을 짧게 하고 JSON만 받는다.
+  if (options.json && /gpt-oss/.test(model)) payload.reasoning_effort = 'low';
+  if (options.json && hostname === 'api.groq.com') payload.response_format = { type: 'json_object' };
+  const body = JSON.stringify(payload);
 
   const res = await httpsPostJson(hostname, path, {
     'Content-Type': 'application/json',
@@ -2450,7 +2454,10 @@ async function runOpenAiCompatible(hostname, path, extraHeaders, apiKey, model, 
     if (json.error) {
       return { error: `${hostname} 오류: ${json.error.message || JSON.stringify(json.error)}` };
     }
-    return { result: json.choices?.[0]?.message?.content || '' };
+    const choice = json.choices?.[0] || {};
+    const content = choice.message?.content || '';
+    if (!content.trim() && choice.finish_reason === 'length') return { error: 'AI 답이 길이 제한에 걸려 비어 있습니다. 확인서 수를 나눠서 요약하거나 다른 모델을 골라 주세요.' };
+    return { result: content };
   } catch (err) {
     return { error: `응답 파싱 오류: ${err.message}` };
   }
@@ -3212,7 +3219,7 @@ ipcMain.handle('sv-ai-summary', async (_e, payload = {}) => {
     const prompt = `작성 확인서 ${payload.count || ''}건\n\n${text}`;
     if (cloud) {
       const defaults = { gemini: 'gemini-2.5-flash', groq: 'openai/gpt-oss-20b', openrouter: 'google/gemma-4-31b-it:free', claude: 'claude-haiku-4-5-20251001' };
-      const r = await runAiProvider(provider, apiKey, db.getSetting('ai_model', '') || defaults[provider], '', { system: SV_SUMMARY_SYSTEM, userPrompt: prompt, maxTokens: 3000 });
+      const r = await runAiProvider(provider, apiKey, db.getSetting('ai_model', '') || defaults[provider], '', { system: SV_SUMMARY_SYSTEM, userPrompt: prompt, maxTokens: 8000, json: true });
       return { ...r, engine: 'cloud', provider };
     }
     const local = ['local_lite', 'local_basic', 'local_pro'].includes(engine) ? engine : 'local_lite';
