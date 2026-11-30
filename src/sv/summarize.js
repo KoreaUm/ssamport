@@ -8,7 +8,7 @@ const { SUMMARY_PROMPT } = require('./mask');
 
 const STATEMENT_PROMPT = [
   '당신은 학교폭력 책임교사를 돕는 문서 정리 도우미입니다. 아래는 학생들이 직접 쓴 작성 확인서 몇 건입니다.',
-  '학생 이름·학교·연락처는 [피해관련A], [가해관련1], [목격학생1] 같은 기호로 가려져 있습니다. 기호를 그대로 쓰고, 실제 이름을 추측하거나 만들지 마세요.',
+  '학생 이름·학교·연락처는 [학생A], [학생B], [학교1] 같은 기호로 가려져 있습니다. 기호를 그대로 쓰고, 실제 이름을 추측하거나 만들지 마세요. 기호의 알파벳 순서는 아무 의미가 없으며, 누가 피해자·가해자인지는 알려 주지 않았으니 짐작하지 마세요.',
   '확인서 하나하나를 따로, 같은 무게로 정리하세요. 어느 쪽이 맞는지 판단하지 말고 그 학생이 쓴 내용만 옮기세요.',
   '모든 내용은 "~라고 진술함"처럼 그 학생의 주장으로 쓰세요. 확인서에 없는 사실·동기·감정·정도 표현을 덧붙이지 마세요.',
   '반드시 한국어로, 아래 JSON 하나만 출력하세요. 받은 확인서를 하나도 빠뜨리지 말고 확인서 번호 순서대로 쓰세요.',
@@ -53,7 +53,7 @@ async function ask(call, system, user, maxTokens, needJson) {
   return { error: last };
 }
 
-// items: [{ n: 확인서 번호, head: '[확인서3] 작성: [가해관련2] (최초)', text: 가린 확인서 내용 }]
+// items: [{ n: 확인서 번호, head: '[확인서3] 작성: [학생C] (최초)', text: 가린 확인서 내용 }]
 async function summarizeStatements(items, call, onStep) {
   const list = (items || []).filter(it => it && String(it.text || '').trim());
   if (!list.length) return { error: '요약할 확인서 내용이 없습니다.' };

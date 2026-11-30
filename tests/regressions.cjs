@@ -455,6 +455,14 @@ test('statement summaries hide every related student name before anything leaves
   assert(r.text.includes('10000원'));
   assert.deepEqual(M.leftovers(r.text,terms),[]);
   assert.deepEqual(M.leftovers('김민수가 그랬다',terms),['김민수','민수']);
+  // AI에 가는 기호에는 피해·가해 구분이 없고, 명단 순서를 바꿔도 같은 학생은 같은 기호다.
+  const codes=M.codesFor(students);
+  assert(codes.every(c=>/^학생[A-Z]$/.test(c.code)));assert(!/피해|가해|목격/.test(r.text));
+  assert.deepEqual(M.codesFor([...students].reverse()).map(c=>c.name+c.code).sort(),codes.map(c=>c.name+c.code).sort());
+  const 민수=codes.find(c=>c.name==='김민수').code,서준=codes.find(c=>c.name==='이서준').code;
+  assert.equal(M.unmask(`[${서준}]이 ${민수}를 밀었다고 진술함`,students),'이서준이 김민수를 밀었다고 진술함');
+  assert(!/피해관련A|가해관련1|피해관련주장/.test(M.SUMMARY_PROMPT),'지시문에 피해·가해 전제가 없음');
+  // 예전 기호로 받아 둔 요약도 되돌린다.
   assert.equal(M.unmask('[가해관련1]이 [피해관련A]를 밀었고 목격학생1이 봄',students),'이서준이 김민수를 밀었고 최하은이 봄');
   assert.equal(M.unmask('[가린말1]이라고 부름, [학교1] 앞',students,terms),'짱구이라고 부름, 행복중학교 앞');
   // 앱 안 요약과 '프롬프트 복사'가 같은 지시문을 쓰고, 지시문에 기호를 그대로 쓰라는 말이 있어야 붙여넣은 답을 되돌릴 수 있다.
