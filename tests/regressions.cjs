@@ -500,6 +500,12 @@ test('long statement sets are summarized in two balanced stages and survive empt
   assert(M.SUMMARY_PROMPT.includes('같은 무게'));
 });
 
+test('related students sort by school, grade, class and number', () => {
+  const {sortStudents}=require('../src/sv/core');
+  const list=[{name:'다',grade:'2',cls:'3',num:'12'},{name:'타교',school:'사랑중학교',grade:'1',cls:'1',num:'1'},{name:'가',grade:'2',cls:'3',num:'2'},{name:'빈칸',grade:'',cls:'',num:''},{name:'나',grade:'1',cls:'10',num:'5'},{name:'라',school:'행복중학교',grade:'2',cls:'1',num:'30'}];
+  assert.deepEqual(sortStudents(list,'행복중학교').map(s=>s.name),['나','라','가','다','빈칸','타교']);
+});
+
 test('school violence deadlines follow the guidebook counting rules', () => {
   const core=require('../src/sv/core');
   const d=core.deadlines({receivedDate:'2026-03-04',receivedTime:'14:30'});

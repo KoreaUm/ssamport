@@ -121,7 +121,7 @@
     main.innerHTML = `
       ${g('사안 기본', f([FF('short', '학교 약칭(사안번호용)', 'text', C.shortSchool(profile.school) || '예: 행복중'), FF('year', '연도', 'text', '2026'), FF('seq', '일련번호', 'text', '1'), FF('kind', '사안 구분', 'select:학교폭력|아동학대|둘 다'), FF('receivedDate', '접수일', 'date'), FF('receivedTime', '접수 시각', 'time'), FF('reporter', '신고자(성명, 신분)', 'text', '익명 희망 시 "익명"'), FF('receiver', '접수자·인지자(성명, 신분)'), FF('route', '접수·인지 경로', 'text', '담임교사 인지 / 피해학생 신고 등')]) + `<div class="sv2-f wide"><span>사안번호</span><b data-caseno>${esc(C.makeCtx(profile, c, { id: '' }).noHo || '학교 약칭·연도·일련번호를 입력하세요')}</b></div>`)}
       ${g('사실확인 내용', `<div class="sv2-f wide"><span>유형(중복 선택)</span><div class="sv2-chips">${TYPES.map(t => `<label><input type="checkbox" data-type="${t}" ${(c.types || []).includes(t) ? 'checked' : ''}>${t}</label>`).join('')}</div></div>` + f([FF('incidentDate', '발생일', 'date'), FF('when', '발생 일시(문장)', 'text', '2026. 3. 10.(화) 점심시간(13시경)'), FF('place', '장소', 'text', '2학년 3반 교실', true), { key: 'summary', label: '사안 내용(육하원칙)', type: 'area', rows: 5, ph: '홍길동(6학년2반4번) 학생이 3월 10일(화) 점심시간에 …' }, { key: 'agreed', label: '동의서·결과보고서용 사안 조사 내용(비우면 위 내용)', type: 'area', rows: 3, ph: '같은 사안은 모든 관련 학생·관련 학교가 동일한 문구를 써야 합니다.' }, FF('etc', '기타 사항(경찰신고, 고소·소송 등)', 'text', '', true), FF('offenderStaff', '가해자가 교원(아동학대 → 교원인사과 포함)', 'check')]))}
-      <section class="card sv2-card"><h3>관련 학생 <small>쌍방이면 “쌍방”을 고르세요. 피해·가해 양쪽 칸에 들어갑니다.</small></h3><div class="sv2-students">${(c.students || []).map(studentCard).join('')}</div><button class="btn btn-secondary btn-sm" data-act="add-student">+ 학생 추가</button></section>
+      <section class="card sv2-card"><h3>관련 학생 <small>쌍방이면 “쌍방”을 고르세요. 피해·가해 양쪽 칸에 들어갑니다.</small></h3><div class="sv2-students">${(c.students || []).map(studentCard).join('')}</div><div class="sv2-btns"><button class="btn btn-secondary btn-sm" data-act="add-student">+ 학생 추가</button>${(c.students || []).length > 1 ? '<button class="btn btn-secondary btn-sm" data-act="sort-students">학번 순으로 정렬</button>' : ''}</div></section>
       ${g('즉시분리 · 긴급조치 · 조사', f([FF('sep', '즉시분리', 'select:시행|미시행'), FF('sepDays', '분리 기간(일, 최대 7)', 'text', '5'), FF('sepReason', '미시행 사유', 'select:반대|교육활동|긴급|타교|체험|경미'), FF('twoDate', '가해관련 2호 조치 시행일', 'date'), FF('investigate', '조사 방법', 'select:전담조사관|학교 자체'), FF('otherSchool', '관련 학교명(타교 관련 시)'), FF('otherNotice', '관련 학교 통보(일시·방법·받은 사람)'), FF('availV', '조사 가능시간 — 피해 관련'), FF('availO', '조사 가능시간 — 가해 관련'), FF('opinionV', '관계회복 의견 — 피해 관련', 'text', '상대방이 사과할 경우 참여 의사 있음'), FF('opinionO', '관계회복 의견 — 가해 관련', 'text', '대화로 풀고 싶은 의사가 있음')]), '반대=피해학생 반대의사, 교육활동=교육활동 중 아님, 긴급=긴급조치로 이미 분리, 타교=타학교 재학, 체험=교외체험학습, 경미=자체해결 4요건 모두 해당')}
       ${g('전담기구 · 심의위원회', f([FF('session', '전담기구 회차', 'text', '1'), FF('meetDate', '전담기구 날짜', 'date'), FF('meetTime', '시각', 'time'), FF('meetPlace', '장소', 'text', '본교 1층 회의실'), FF('committeeDate', '심의위원회 개최일', 'date'), FF('actionDate', '교육장 조치(결정)일', 'date')]))}
       ${g('문서번호', Object.keys(C.REF_LABELS).map(k => refField(k)).join(''), '결재가 끝난 공문의 번호를 적어 두면 다음 공문의 “관련”에 자동으로 들어갑니다. 번호만 적으면 학교명이 앞에 붙습니다.')}
@@ -199,7 +199,7 @@
       const head = `[확인서${i + 1}] 작성: ${who} (${it.step})`; items.push({ n: i + 1, head, text: r.text });
       blocks.push(`${head}\n${r.text}`);
     });
-    void c; return { text: blocks.join('\n\n'), items, terms: T, hits, count: blocks.length };
+    void c; return { text: blocks.join('\n\n'), items, terms: T, hits, count: blocks.length, who: (c.students || []).map(x => ({ role: x.role, name: x.name })) };
   }
   function drawPreview() {
     preview = stmtText(); const box = $('.sv2-preview');
@@ -265,10 +265,11 @@
       return;
     }
     const raw = String(r.result || ''); const data = readAnswer(raw);
-    stmt.result = { at: new Date().toISOString(), engine: r.engine, data, raw: data ? '' : raw, nums: sentNumbers() }; saveStmt(); drawResult();
+    stmt.result = { at: new Date().toISOString(), engine: r.engine, data, raw: data ? '' : raw, nums: sentNumbers(), who: (preview || {}).who, terms: ((preview || {}).terms || []).map(t => ({ text: t.text, code: t.code, kind: t.kind })) }; saveStmt(); drawResult();
     const box = $('.sv2-result'); if (box) box.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
-  const real = t => M.unmask(t, cur().students || [], terms());
+  // 요약할 때의 학생 순서·가릴 말로 되돌린다(그 뒤에 학생을 정렬하거나 추가해도 이름이 바뀌지 않게).
+  const real = t => { const r = stmt && stmt.result; return r && r.who ? M.unmask(t, r.who, r.terms || []) : M.unmask(t, cur().students || [], terms()); };
   function drawResult() {
     const res = stmt.result; const d = res.data; const box = $('.sv2-result'); if (!box) return;
     const list = (a, f) => (Array.isArray(a) ? a : []).map(f).join('');
@@ -293,13 +294,16 @@
       async 'copy-prompt'() {
         if (!preview || sexual()) return;
         const text = `${M.SUMMARY_PROMPT}\n\n작성 확인서 ${preview.count}건\n\n${preview.text}\n\n위 확인서를 정리해 앞에서 말한 JSON 형식 하나로만 답하세요.`;
+        // 붙여넣은 답을 되돌릴 때 쓰도록, 복사한 순간의 학생 순서·가릴 말을 저장해 둔다.
+        stmt.pending = { who: preview.who, terms: preview.terms.map(t => ({ text: t.text, code: t.code, kind: t.kind })), nums: sentNumbers() }; saveStmt();
         await api.writeRichClipboard(text, ''); toast('프롬프트를 복사했습니다. 무료 AI 대화창에 붙여넣으세요.');
       },
       'paste-answer'() {
         const raw = ($('[data-paste]') || {}).value || '';
         if (!raw.trim()) return toast('AI가 준 답을 먼저 붙여넣어 주세요.');
         const data = readAnswer(raw);
-        stmt.result = { at: new Date().toISOString(), engine: 'paste', data, raw: data ? '' : raw, nums: sentNumbers() }; saveStmt(); drawResult();
+        const snap = stmt.pending || { who: (preview || {}).who, terms: ((preview || {}).terms || []).map(t => ({ text: t.text, code: t.code, kind: t.kind })), nums: sentNumbers() };
+        stmt.result = { at: new Date().toISOString(), engine: 'paste', data, raw: data ? '' : raw, nums: snap.nums, who: snap.who, terms: snap.terms }; saveStmt(); drawResult();
         const box = $('.sv2-result'); if (box) box.scrollIntoView({ behavior: 'smooth', block: 'start' });
       },
       'sum-to-case'() { const t = $('[data-sum]').value.trim(); const c = cur(); if (c.summary && c.summary !== t && !confirm('사안 정보의 사안 내용을 이 요약으로 바꿀까요? 지금 적힌 내용은 사라집니다.')) return; setCase('summary', t); toast('사안 내용에 넣었습니다. 사안접수 보고서(서식10)와 관련 서식에 반영됩니다.'); },
@@ -480,6 +484,7 @@
       async 'new-case'() { await flush(); const y = String(new Date().getMonth() < 2 ? new Date().getFullYear() - 1 : new Date().getFullYear()); const n = Math.max(0, ...cases.filter(c => c.year === y).map(c => Number(c.seq) || 0)) + 1; const c = { id: 'c' + Date.now(), year: y, seq: String(n), kind: '학교폭력', short: profile.short || C.shortSchool(profile.school), students: [{ role: '피해관련' }, { role: '가해관련' }], refs: {} }; cases.unshift(c); caseId = c.id; states = {}; persist('cases'); api.setSetting('sv_last_case', caseId); drawNav(); open({ kind: 'home' }); },
       async 'dup-case'() { const c = JSON.parse(JSON.stringify(cur())); c.id = 'c' + Date.now(); c.seq = String(Number(c.seq || 0) + 1); c.refs = {}; cases.unshift(c); await flush(); caseId = c.id; states = {}; persist('cases'); drawNav(); drawHome(); },
       async 'del-case'() { if (!confirm(`“${caseTitle(cur())}” 사안과 이 사안에서 작성한 공문·서식 내용을 모두 삭제합니다. 되돌릴 수 없습니다. 계속할까요?`)) return; const id = caseId; clearTimeout(saveTimer); persist.q = {}; cases = cases.filter(c => c.id !== id); await api.setSetting('sv_docs_' + id, ''); await api.setSetting('sv_stmt_' + id, ''); await api.setSetting('sv_cases', JSON.stringify(cases)); caseId = cases[0] ? cases[0].id : NONE; await loadStates(); drawNav(); open({ kind: 'home' }); },
+      'sort-students'() { const c = cur(); const before = (c.students || []).map(x => x.name).join(); c.students = C.sortStudents(c.students || [], profile.school); persist('cases'); drawHome(); toast(before === c.students.map(x => x.name).join() ? '이미 학번 순입니다.' : '관련 학생을 학번 순으로 정렬했습니다. 서식의 학생 표에도 이 순서로 들어갑니다.'); },
       'add-student'() { (cur().students = cur().students || []).push({ role: '' }); persist('cases'); drawHome(); },
       'del-student'() { if (!confirm('이 학생을 목록에서 뺄까요?')) return; cur().students.splice(i, 1); persist('cases'); drawHome(); },
       'add-member'() { (profile.members = profile.members || []).push({ role: '', name: '' }); persist('profile'); drawProfile(); },

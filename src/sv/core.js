@@ -661,5 +661,14 @@
   // 행을 추가/삭제했을 때 손으로 고친 내용의 문단 번호를 함께 옮긴다.
   function shiftManual(manual, map) { const out = {}; Object.entries(manual || {}).forEach(([pid, v]) => { if (map[pid] !== undefined) out[map[pid]] = v; }); return out; }
 
-  return { STAGES, COMMON, GUIDE_OF, DOC_FIELDS, TARGET, HAS_DATE, FIXES, REF_LABELS, stageOf, attachForms, compose, neededOps, mergeEdits, shiftManual, deadlines, isTodo, shortSchool, makeCtx, Ed, splitDoc, ymd, ymdw, ko, addRow, dueDate, addDays, hak };
+  // 관련 학생을 학번 순(우리 학교 먼저 → 학교 이름 → 학년 → 반 → 번호)으로 정렬한다. 비어 있는 칸은 뒤로 보낸다.
+  function sortStudents(list, ownSchool) {
+    const n = v => { const x = parseInt(String(v || '').replace(/[^0-9]/g, ''), 10); return Number.isFinite(x) ? x : Infinity; };
+    const own = s => !s.school || s.school === ownSchool ? 0 : 1;
+    return (list || []).map((s, i) => ({ s, i })).sort((a, b) =>
+      own(a.s) - own(b.s) || (own(a.s) ? String(a.s.school).localeCompare(String(b.s.school), 'ko') : 0) ||
+      n(a.s.grade) - n(b.s.grade) || n(a.s.cls) - n(b.s.cls) || n(a.s.num) - n(b.s.num) || a.i - b.i).map(x => x.s);
+  }
+
+  return { sortStudents, STAGES, COMMON, GUIDE_OF, DOC_FIELDS, TARGET, HAS_DATE, FIXES, REF_LABELS, stageOf, attachForms, compose, neededOps, mergeEdits, shiftManual, deadlines, isTodo, shortSchool, makeCtx, Ed, splitDoc, ymd, ymdw, ko, addRow, dueDate, addDays, hak };
 });
