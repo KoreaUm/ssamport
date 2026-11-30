@@ -1,6 +1,11 @@
 const https = require('https');
 
-function fetchJson(url) {
+// 앱 안에서는 크롬(Electron net)으로 요청해 학교 망의 보안 인증서·프록시를 따른다.
+// Electron 밖(테스트 등)에서 불릴 때만 Node https를 쓴다.
+let electronNet = null;
+try { electronNet = require('electron').net || null; } catch (_) {}
+
+function fetchJsonWithNode(url) {
   return new Promise((resolve, reject) => {
     https.get(url, (res) => {
       let data = '';
@@ -11,6 +16,13 @@ function fetchJson(url) {
       });
     }).on('error', reject);
   });
+}
+
+async function fetchJson(url) {
+  if (!electronNet || typeof electronNet.fetch !== 'function') return fetchJsonWithNode(url);
+  const res = await electronNet.fetch(url, { signal: AbortSignal.timeout(15000) });
+  const text = await res.text();
+  try { return JSON.parse(text); } catch (_) { return null; }
 }
 
 async function getMeal(eduCode, schoolCode, date) {

@@ -19,12 +19,6 @@
 <script src="sv/page.js"></script>
 </head>
 <body>
-<div id="titlebar-btns">
-  <button id="min-btn" title="최소화">─</button>
-  <button id="max-btn" title="최대화">▢</button>
-  <button id="close-btn" title="닫기">✕</button>
-</div>
-
 <div id="app-layout">
   <aside id="sidebar">
     <div class="sidebar-brand"><img src="../assets/ssamport-logo.svg" alt="쌤포트"></div>
@@ -99,6 +93,14 @@
     <div id="remote-change-notice" role="status" style="display:none">다른 기기의 변경사항이 있습니다. 작성 중인 내용은 유지됩니다. <button id="apply-remote-change" class="btn btn-secondary btn-sm">현재 화면에 적용</button></div>
     <main id="page-content"></main>
   </div>
+</div>
+
+<!-- 창 단추는 '창 끌기 영역'(상단 막대)보다 뒤에 있어야 윈도우에서 눌린다.
+     끌기 영역은 문서 순서대로 계산되어, 앞에 놓인 단추는 뒤의 끌기 영역에 덮인다. -->
+<div id="titlebar-btns">
+  <button id="min-btn" title="최소화">─</button>
+  <button id="max-btn" title="최대화">▢</button>
+  <button id="close-btn" title="닫기">✕</button>
 </div>
 
 <script>

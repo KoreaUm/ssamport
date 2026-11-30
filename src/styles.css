@@ -260,11 +260,12 @@ input[type="checkbox"]:disabled { opacity: .45; }
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 0 138px 0 24px;
+  padding: 0 12px 0 24px;
+  margin-right: 126px; /* 창 단추 자리는 끌기 영역에서 뺀다 */
   flex-shrink: 0;
   -webkit-app-region: drag;
 }
-#topbar button, #topbar input, #topbar .pop-panel, .global-search { -webkit-app-region: no-drag; }
+#titlebar-btns, #titlebar-btns button, #topbar button, #topbar input, #topbar .pop-panel, .global-search { -webkit-app-region: no-drag; }
 /* 모달이 상단 막대와 겹쳐도 눌리도록 창 끌기 영역에서 제외한다. */
 .modal, .hwp-modal-box, #auth-overlay .auth-card, .help-drawer { -webkit-app-region: no-drag; }
 #topbar-left { flex: 1; min-width: 0; }
@@ -3150,3 +3151,5 @@ input.todo-chk, input.todo-check { border-radius: 50%; }
 #sc-grid .cal-cell { border: 0; border-right: 1px solid var(--border); border-bottom: 1px solid var(--border); border-radius: 0; padding: 6px 4px; }
 #sc-grid .cal-cell.active { box-shadow: inset 0 0 0 2px var(--accent); border-radius: 8px; }
 #help-btn.active { background: var(--accent-l); color: var(--accent-d); }
+/* 창이 낮아 대화상자가 상단 막대와 겹칠 때도 대화상자를 누를 수 있게 한다 */
+body:has(.modal-overlay) #topbar { -webkit-app-region: no-drag; }

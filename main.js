@@ -1595,37 +1595,23 @@ ipcMain.handle('gcal-delete-event', async (e, accessToken, eventId) => {
   return googleCalendarRequest(accessToken, `/calendar/v3/calendars/primary/events/${encodeURIComponent(eventId)}`, 'DELETE');
 });
 
-function googleTasksRequest(accessToken, pathName, method = 'GET', payload = null) {
+async function googleTasksRequest(accessToken, pathName, method = 'GET', payload = null) {
   const body = payload ? JSON.stringify(payload) : '';
-  return new Promise((resolve) => {
-    const req = https.request({
-      hostname: 'tasks.googleapis.com',
-      path: pathName,
-      method,
-      headers: {
-        'Authorization': `Bearer ${accessToken}`,
-        ...(payload ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) } : {})
-      },
-    }, (res) => {
-      let data = '';
-      res.on('data', (chunk) => data += chunk);
-      res.on('end', () => {
-        if (!data && res.statusCode >= 200 && res.statusCode < 300) return resolve({ ok: true, status: res.statusCode });
-        try {
-          const parsed = JSON.parse(data || '{}');
-          parsed.status = res.statusCode;
-          if (res.statusCode >= 400 && !parsed.error) parsed.error = { message: `Google Tasks 오류 ${res.statusCode}` };
-          resolve(parsed);
-        } catch {
-          resolve({ error: { message: 'Google Tasks 응답을 읽지 못했습니다.' }, status: res.statusCode });
-        }
-      });
-    });
-    req.setTimeout(20000, () => req.destroy(new Error('Google 요청 시간 초과')));
-    req.on('error', (error) => resolve({ error: { message: error.message } }));
-    if (body) req.write(body);
-    req.end();
-  });
+  const httpRes = await httpsRequestJson(`https://tasks.googleapis.com${pathName}`, method, {
+    'Authorization': `Bearer ${accessToken}`,
+    ...(payload ? { 'Content-Type': 'application/json' } : {})
+  }, body || null);
+  if (httpRes.error) return { error: { message: httpRes.error } };
+  const { data, statusCode } = httpRes;
+  if (!data && statusCode >= 200 && statusCode < 300) return { ok: true, status: statusCode };
+  try {
+    const parsed = JSON.parse(data || '{}');
+    parsed.status = statusCode;
+    if (statusCode >= 400 && !parsed.error) parsed.error = { message: `Google Tasks 오류 ${statusCode}` };
+    return parsed;
+  } catch {
+    return { error: { message: 'Google Tasks 응답을 읽지 못했습니다.' }, status: statusCode };
+  }
 }
 
 function buildGoogleTaskPayload(task) {
@@ -2285,9 +2271,22 @@ function httpsPostJson(hostnameOrUrl, pathOrUndefined, headers, body) {
 
 // httpsPostJson과 동일한 이유로, Google 캘린더/태스크 연동도 OS 인증서 저장소를 따르는
 // Electron net 모듈을 쓴다. GET 등 본문이 없는 요청도 지원한다.
-function httpsRequestJson(url, method, headers, body) {
+// 학교 망처럼 보안 인증서·프록시를 쓰는 곳에서도 통하도록 Node https 대신
+// 크롬(Electron net)으로 요청한다. 응답이 없으면 timeoutMs 뒤에 오류로 끝낸다.
+function httpsRequestJson(url, method, headers, body, timeoutMs = 20000) {
   return new Promise((resolve) => {
+    let settled = false;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(value);
+    };
     const req = electronNet.request({ method, url });
+    const timer = setTimeout(() => {
+      try { req.abort(); } catch (_) {}
+      finish({ error: '네트워크 오류: 응답 시간이 초과되었습니다.' });
+    }, timeoutMs);
     Object.entries(headers || {}).forEach(([key, value]) => {
       if (key.toLowerCase() === 'content-length') return;
       req.setHeader(key, String(value));
@@ -2295,10 +2294,10 @@ function httpsRequestJson(url, method, headers, body) {
     req.on('response', (res) => {
       let data = '';
       res.on('data', (chunk) => { data += chunk; });
-      res.on('end', () => resolve({ data, statusCode: res.statusCode }));
-      res.on('error', (err) => resolve({ error: `네트워크 오류: ${err.message}` }));
+      res.on('end', () => finish({ data, statusCode: res.statusCode }));
+      res.on('error', (err) => finish({ error: `네트워크 오류: ${err.message}` }));
     });
-    req.on('error', (err) => resolve({ error: `네트워크 오류: ${err.message}` }));
+    req.on('error', (err) => finish({ error: `네트워크 오류: ${err.message}` }));
     if (body) req.write(body);
     req.end();
   });
