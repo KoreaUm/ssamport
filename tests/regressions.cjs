@@ -467,6 +467,11 @@ test('statement summaries hide every related student name before anything leaves
   assert.equal(M.unmask('[가린말1]이라고 부름, [학교1] 앞',students,terms),'짱구이라고 부름, 행복중학교 앞');
   // 앱 안 요약과 '프롬프트 복사'가 같은 지시문을 쓰고, 지시문에 기호를 그대로 쓰라는 말이 있어야 붙여넣은 답을 되돌릴 수 있다.
   assert(M.SUMMARY_PROMPT.includes('대괄호까지 포함해'));
+  // 교육청에 보내는 글에서는 '(확인서1, 확인서2)' 같은 번호를 모두 뺀다.
+  assert.equal(M.stripCites('I와 C가 진술함(확인서1, 확인서2). 확인서3에서 G는 그렇다고 함. A는 말함 (근거: 확인서8)'),'I와 C가 진술함. G는 그렇다고 함. A는 말함');
+  assert.equal(M.stripCites('다툼(원문 표현 불분명)이 있음(확인서1·2).'),'다툼(원문 표현 불분명)이 있음.');
+  // 점검 경고는 번호 대신 학생 이름으로 알려 준다.
+  assert(M.balanceCheck({'접수요약':'a라고 진술함(확인서1).','학생별':[{'확인서':'확인서1'},{'확인서':'확인서2'}]},[1,2],n=>['','김민수','이서준'][n]).some(t=>t.includes('이서준의 진술')));
   // AI가 '[학생I]' 대신 'I'처럼 알파벳만 남겨도 되돌리고, 조사도 이름에 맞춘다. PC방·A4 같은 말은 그대로 둔다.
   const nine='김민수 이서준 박지호 최예준 정도윤 강시우 조하준 윤주원 장지훈'.split(' ').map((n,i)=>({role:i?'가해관련':'피해관련',name:n}));
   const L=Object.fromEntries(M.legend(nine).map(x=>[x.letter,x.name]));

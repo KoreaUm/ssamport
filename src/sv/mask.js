@@ -142,22 +142,32 @@
 
   // AI 요약이 한쪽 진술에 치우쳤는지 앱이 직접 확인한다(어떤 AI를 쓰든 같은 기준).
   // count: 보낸 확인서 번호 목록, data: 읽어 낸 답
-  function balanceCheck(data, numbers) {
+  // 교육청에 보내는 글에는 '(확인서1, 확인서2)' 같은 번호를 쓰지 않는다(스캔본은 순서가 섞여 번호가 맞지 않는다).
+  // AI에게는 점검용으로 번호를 달게 하고, 화면·복사·사안 내용에 넣기 전에 여기서 지운다.
+  function stripCites(text) {
+    return String(text || '')
+      .replace(/\s*[(（\[]\s*(?:근거\s*[:：]\s*)?확인서\s*\d+(?:\s*(?:[,，·、~∼-]|와|및|등)\s*(?:확인서\s*)?\d+)*\s*(?:등)?\s*[)）\]]/g, '')
+      .replace(/(?:확인서\s*\d+\s*(?:[,，·、]|와|및)\s*)*확인서\s*\d+\s*(?:에서는|에서|에는|에|의)?\s*/g, '')
+      .replace(/\s+([.,。])/g, '$1').replace(/[ \t]{2,}/g, ' ').replace(/^\s+|\s+$/g, '');
+  }
+
+  function balanceCheck(data, numbers, label) {
     const out = []; if (!data) return out;
+    const name = label || (n => `확인서${n}`); const names = list => list.map(name).join(', ');
     const cited = t => new Set([...String(t || '').matchAll(/확인서\s*(\d+)/g)].map(m => Number(m[1])));
     const nums = (numbers || []).map(Number);
     const per = new Set((data['학생별'] || []).flatMap(x => [...cited(`${x['확인서'] || ''} ${x['근거'] || ''}`)]));
     const missPer = nums.filter(n => !per.has(n));
-    if (missPer.length) out.push(`학생별 주장에 확인서${missPer.join('·')}의 내용이 없습니다.`);
+    if (missPer.length) out.push(`학생별 주장에 ${names(missPer)}의 확인서 내용이 없습니다.`);
     const inSum = cited(data['접수요약']);
     const missSum = nums.filter(n => !inSum.has(n));
-    if (missSum.length && nums.length > 1) out.push(`접수 요약에 확인서${missSum.join('·')}의 진술이 들어가지 않았습니다. 한쪽 주장만 담겼을 수 있습니다.`);
+    if (missSum.length && nums.length > 1) out.push(`접수 요약에 ${names(missSum)}의 진술이 들어가지 않았습니다. 한쪽 주장만 담겼을 수 있습니다.`);
     // 누가 한 말인지 밝히지 않은 단정적인 문장
     const sentences = String(data['접수요약'] || '').split(/(?<=[.다함음])\s+|\n/).map(t => t.trim()).filter(t => t.length > 6);
     const bare = sentences.filter(t => !/진술|주장|라고|이라고|밝힘|말함|답함|부인|인정|설명|신고|작성/.test(t));
-    if (bare.length) out.push(`누가 한 말인지 밝히지 않은 문장이 있습니다: “${bare[0].slice(0, 60)}${bare[0].length > 60 ? '…' : ''}”`);
+    if (bare.length) { const b = stripCites(bare[0]); out.push(`누가 한 말인지 밝히지 않은 문장이 있습니다: “${b.slice(0, 60)}${b.length > 60 ? '…' : ''}”`); }
     return out;
   }
 
-  return { legend, SUMMARY_PROMPT, balanceCheck, codesFor, buildTerms, mask, leftovers, unmask };
+  return { stripCites, legend, SUMMARY_PROMPT, balanceCheck, codesFor, buildTerms, mask, leftovers, unmask };
 });

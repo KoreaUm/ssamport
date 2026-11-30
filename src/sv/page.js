@@ -281,24 +281,28 @@
   const roleTag = r => /쌍방/.test(r) ? '쌍방' : /피해/.test(r) ? '피해관련' : /가해/.test(r) ? '가해관련' : /목격/.test(r) ? '목격' : '';
   // 쟁점의 학생별 진술 목록. 예전 형식(피해관련주장/가해관련주장)도 읽는다.
   function claimsOf(x) {
-    if (Array.isArray(x['주장'])) return x['주장'].map(c => { const w = whoOf(c && c['학생']); return { name: w ? w.name : real(String((c && c['학생']) || '')), role: w ? roleTag(w.role) : '', text: real(String((c && c['주장']) || '')) }; }).filter(c => c.text);
-    return [['피해관련', x['피해관련주장']], ['가해관련', x['가해관련주장']]].filter(([, t]) => t).map(([role, t]) => ({ name: '', role, text: real(String(t)) }));
+    if (Array.isArray(x['주장'])) return x['주장'].map(c => { const w = whoOf(c && c['학생']); return { name: w ? w.name : real(String((c && c['학생']) || '')), role: w ? roleTag(w.role) : '', text: out(String((c && c['주장']) || '')) }; }).filter(c => c.text);
+    return [['피해관련', x['피해관련주장']], ['가해관련', x['가해관련주장']]].filter(([, t]) => t).map(([role, t]) => ({ name: '', role, text: out(String(t)) }));
   }
   const real = t => { const r = stmt && stmt.result; return r && r.who ? M.unmask(t, r.who, r.terms || []) : M.unmask(t, cur().students || [], terms()); };
+  // 화면에 보이고 복사·사안 내용에 들어가는 글: 실제 이름으로 바꾸고 '(확인서1)' 같은 번호는 뺀다.
+  const out = t => M.stripCites(real(t));
+  // 점검 경고에서 확인서 번호 대신 쓸 이름(작성한 학생)
+  const stmtLabel = n => { const it = (stmt.items || [])[n - 1]; return it && it.who ? it.who : `${n}번째로 입력한 학생`; };
   function drawResult() {
     const res = stmt.result; const d = res.data; const box = $('.sv2-result'); if (!box) return;
     const list = (a, f) => (Array.isArray(a) ? a : []).map(f).join('');
     box.innerHTML = `<section class="card sv2-card"><h3>④ 요약 결과 <small>${res.engine === 'cloud' ? '클라우드 AI' : res.engine === 'paste' ? '붙여넣은 답' : '로컬 AI'} · 기호를 실제 이름으로 바꿔 표시합니다(이 PC 안에서만).</small></h3>
       ${(() => { const lg = M.legend(res.who || cur().students || []); return lg.length ? `<details class="sv2-legend" open><summary>기호 대응표 (이 PC에서만 보입니다)</summary><div>${lg.map(x => `<span><b>${esc(x.letter)}</b> ${esc(x.name)}${roleTag(x.role) ? `(${esc(roleTag(x.role))})` : ''}</span>`).join('')}</div><p class="sv2-note">AI가 [학생A] 대신 A처럼 알파벳만 써도 위 표대로 바꿉니다. 잘못 바뀐 곳이 없는지 확인해 주세요.</p></details>` : ''; })()}
-      ${d ? `${(() => { const w = M.balanceCheck(d, res.nums || []); return w.length ? `<div class="sv2-box warn"><h4>한쪽으로 치우쳤는지 확인해 주세요</h4>${w.map(t => `<p>${esc(real(t))}</p>`).join('')}<p>요약을 직접 고치거나, 다시 요약해 보세요.</p></div>` : (res.nums || []).length > 1 ? '<p class="sv2-note">모든 확인서의 진술이 요약에 들어갔습니다.</p>' : ''; })()}
-      <label class="sv2-f wide"><span>접수 보고서용 요약 (고쳐 쓸 수 있습니다)</span><textarea data-sum rows="6">${esc(real(d['접수요약'] || ''))}</textarea></label>
+      ${d ? `${(() => { const w = M.balanceCheck(d, res.nums || [], stmtLabel); return w.length ? `<div class="sv2-box warn"><h4>한쪽으로 치우쳤는지 확인해 주세요</h4>${w.map(t => `<p>${esc(real(t))}</p>`).join('')}<p>요약을 직접 고치거나, 다시 요약해 보세요.</p></div>` : (res.nums || []).length > 1 ? '<p class="sv2-note">모든 학생의 진술이 요약에 들어갔습니다.</p>' : ''; })()}
+      <label class="sv2-f wide"><span>접수 보고서용 요약 (고쳐 쓸 수 있습니다)</span><textarea data-sum rows="6">${esc(out(d['접수요약'] || ''))}</textarea></label>
       <div class="sv2-btns"><button class="btn btn-primary" data-act="sum-to-case">사안 내용(접수 보고서)에 넣기</button><button class="btn btn-secondary" data-act="sum-copy">요약 복사</button><button class="btn btn-secondary" data-act="issue-copy">쟁점 정리 복사(사안조사 보고서용)</button></div>
-      <h4 class="sv2-sub">확인서별 주장</h4><table class="sv2-tbl"><tr><th>확인서</th><th>학생</th><th>구분</th><th>주장</th></tr>${list(d['학생별'], x => { const w = whoOf(x['학생']); return `<tr><td>${esc(String(x['확인서'] || x['근거'] || ''))}</td><td>${esc(w ? w.name : real(String(x['학생'] || '')))}</td><td>${esc(w ? roleTag(w.role) : '')}</td><td>${esc(real(String(x['주장'] || '')))}</td></tr>`; })}</table>
-      ${(d['공통진술'] || []).length ? `<h4 class="sv2-sub">여러 학생이 똑같이 진술한 내용</h4><ul class="sv2-ul">${list(d['공통진술'], x => `<li>${esc(real(String(x)))}</li>`)}</ul>` : ''}
-      <h4 class="sv2-sub">쟁점(서로 다른 주장) <small>학생 구분은 AI가 아니라 이 PC에서 명단을 보고 붙였습니다.</small></h4><table class="sv2-tbl"><tr><th>쟁점</th><th>학생별 진술</th><th>목격 진술</th><th>근거</th></tr>${list(d['쟁점'], x => `<tr><td>${esc(real(String(x['쟁점'] || '')))}</td><td>${claimsOf(x).map(c => `${c.name ? `<b>${esc(c.name)}</b>` : ''}${c.role ? `(${esc(c.role)})` : ''} ${esc(c.text)}`).join('<br>')}</td><td>${esc(real(String(x['목격진술'] || '')))}</td><td>${esc(String(x['근거'] || ''))}</td></tr>`)}</table>
-      ${(d['빠진정보'] || []).length ? `<h4 class="sv2-sub">추가로 확인할 것</h4><ul class="sv2-ul">${list(d['빠진정보'], x => `<li>${esc(real(String(x)))}</li>`)}</ul>` : ''}`
-      : `<p class="sv2-note warn">AI 답이 정해진 형식이 아니어서, 받은 글에서 이름만 되돌려 보여 드립니다.</p><textarea data-sum rows="10">${esc(real(res.raw || ''))}</textarea><div class="sv2-btns"><button class="btn btn-secondary" data-act="sum-copy">복사</button></div>`}
-      <p class="sv2-note warn">AI 요약은 초안입니다. 확인서에 없는 내용, 바뀐 이름·날짜가 없는지 원문과 꼭 대조하세요.</p></section>`;
+      <h4 class="sv2-sub">학생별 주장</h4><table class="sv2-tbl"><tr><th>학생</th><th>구분</th><th>주장</th></tr>${list(d['학생별'], x => { const w = whoOf(x['학생']); return `<tr><td>${esc(w ? w.name : real(String(x['학생'] || '')))}</td><td>${esc(w ? roleTag(w.role) : '')}</td><td>${esc(out(String(x['주장'] || '')))}</td></tr>`; })}</table>
+      ${(d['공통진술'] || []).length ? `<h4 class="sv2-sub">여러 학생이 똑같이 진술한 내용</h4><ul class="sv2-ul">${list(d['공통진술'], x => `<li>${esc(out(String(x)))}</li>`)}</ul>` : ''}
+      <h4 class="sv2-sub">쟁점(서로 다른 주장) <small>학생 구분은 AI가 아니라 이 PC에서 명단을 보고 붙였습니다.</small></h4><table class="sv2-tbl"><tr><th>쟁점</th><th>학생별 진술</th><th>목격 진술</th></tr>${list(d['쟁점'], x => `<tr><td>${esc(out(String(x['쟁점'] || '')))}</td><td>${claimsOf(x).map(c => `${c.name ? `<b>${esc(c.name)}</b>` : ''}${c.role ? `(${esc(c.role)})` : ''} ${esc(c.text)}`).join('<br>')}</td><td>${esc(out(String(x['목격진술'] || '')))}</td></tr>`)}</table>
+      ${(d['빠진정보'] || []).length ? `<h4 class="sv2-sub">추가로 확인할 것</h4><ul class="sv2-ul">${list(d['빠진정보'], x => `<li>${esc(out(String(x)))}</li>`)}</ul>` : ''}`
+      : `<p class="sv2-note warn">AI 답이 정해진 형식이 아니어서, 받은 글에서 이름만 되돌려 보여 드립니다.</p><textarea data-sum rows="10">${esc(out(res.raw || ''))}</textarea><div class="sv2-btns"><button class="btn btn-primary" data-act="sum-to-case">사안 내용(접수 보고서)에 넣기</button><button class="btn btn-secondary" data-act="sum-copy">복사</button></div>`}
+      <p class="sv2-note">교육청에 보내는 글이므로 확인서 번호 표현은 빼고 보여 드립니다.</p><p class="sv2-note warn">AI 요약은 초안입니다. 확인서에 없는 내용, 바뀐 이름·날짜가 없는지 원문과 꼭 대조하세요.</p></section>`;
   }
   async function stmtAct(act, i, el) {
     const A = {
@@ -327,7 +331,7 @@
       async 'issue-copy'() { const d = stmt.result.data || {};
         // 사안조사 보고서(서식12) 쟁점 칸 형식: 피해(관련)·가해(관련)으로 나누는 일은 여기서 명단을 보고 한다.
         const join = (cs, roles) => cs.filter(c => roles.includes(c.role)).map(c => `${c.name ? c.name + ': ' : ''}${c.text}`).join(' / ');
-        const t = (d['쟁점'] || []).map((x, k) => { const cs = claimsOf(x); const other = join(cs, ['', '목격']); return `주요 쟁점 ${k + 1}. ${real(x['쟁점'] || '')}\n • 피해(관련) 학생의 주장: ${join(cs, ['피해관련', '쌍방'])}\n • 가해(관련) 학생의 주장: ${join(cs, ['가해관련', '쌍방'])}${other ? `\n • 그 밖의 진술: ${other}` : ''}\n • 목격학생의 진술: ${real(x['목격진술'] || '')}\n • 근거: ${x['근거'] || ''}`; }).join('\n\n'); await api.writeRichClipboard(t, ''); toast('쟁점 정리를 복사했습니다. 사안조사 보고서(서식12)의 쟁점 칸에 붙여넣으세요.'); }
+        const t = (d['쟁점'] || []).map((x, k) => { const cs = claimsOf(x); const other = join(cs, ['', '목격']); return `주요 쟁점 ${k + 1}. ${out(x['쟁점'] || '')}\n • 피해(관련) 학생의 주장: ${join(cs, ['피해관련', '쌍방'])}\n • 가해(관련) 학생의 주장: ${join(cs, ['가해관련', '쌍방'])}${other ? `\n • 그 밖의 진술: ${other}` : ''}\n • 목격학생의 진술: ${out(x['목격진술'] || '')}`; }).join('\n\n'); await api.writeRichClipboard(t, ''); toast('쟁점 정리를 복사했습니다. 사안조사 보고서(서식12)의 쟁점 칸에 붙여넣으세요.'); }
     }[act];
     if (A) { await A(); return true; } return false;
   }
