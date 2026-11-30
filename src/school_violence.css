@@ -109,3 +109,9 @@
 .sv2-tbl th, .sv2-tbl td { border: 1px solid var(--border-md); padding: 6px 8px; vertical-align: top; text-align: left; line-height: 1.5; }
 .sv2-tbl th { background: var(--bg2); }
 .sv2-ul { padding-left: 18px; font-size: 13px; line-height: 1.7; }
+
+.sv2-two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 8px; }
+.sv2-way { border: 1px solid var(--border-md); border-radius: 8px; padding: 12px; display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+.sv2-way h4 { font-size: 13.5px; margin: 0; }
+.sv2-way textarea { width: 100%; padding: 8px 10px; border: 1px solid var(--border-md); border-radius: 6px; font-size: 13px; background: var(--card); color: var(--text); font-family: inherit; resize: vertical; }
+@media (max-width: 1180px) { .sv2-two { grid-template-columns: 1fr; } }

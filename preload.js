@@ -379,5 +379,10 @@ contextBridge.exposeInMainWorld('nativeApi', {
   svSave: (job) => ipcRenderer.invoke('sv-save', job),
   svAiSummary: (payload) => ipcRenderer.invoke('sv-ai-summary', payload),
   svAiEngine: () => ipcRenderer.invoke('sv-ai-engine'),
+  onSvAiProgress: (callback) => {
+    const handler = (_event, msg) => callback(msg);
+    ipcRenderer.on('sv-ai-progress', handler);
+    return () => ipcRenderer.removeListener('sv-ai-progress', handler);
+  },
   svSaveMany: (jobs, folderName) => ipcRenderer.invoke('sv-save-many', jobs, folderName),
 });

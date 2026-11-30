@@ -191,14 +191,15 @@
       <section class="sv2-box"><h4>가이드북 기준</h4><p>사안접수 보고서는 상세히 조사한 뒤 쓰는 것이 아니라, 신고 내용을 토대로 육하원칙에 따라 <b>간략히</b> 써서 48시간 안에 보고합니다.</p><p>피해·가해를 나누지 말고 ‘관련 학생’으로 쓰며, 서로 주장이 다른 부분은 사안조사 보고서의 ‘쟁점 사안’에 주장과 근거를 나눠 적습니다.</p><p>AI 요약은 초안입니다. 확인서에 없는 내용이 들어가지 않았는지 반드시 대조해 주세요.</p></section>${privacyNote()}`;
   }
   function stmtText() {
-    const T = terms(); const c = cur(); const blocks = []; const hits = {};
+    const T = terms(); const c = cur(); const blocks = []; const hits = {}; const items = [];
     stmt.items.forEach((it, i) => {
       if (!String(it.text || '').trim()) return;
       const who = it.who ? M.mask(it.who, T).text : '[명단 외 학생]';
       const r = M.mask(it.text, T); r.hits.forEach(h => { hits[h.code] = (hits[h.code] || 0) + h.n; });
-      blocks.push(`[확인서${i + 1}] 작성: ${who} (${it.step})\n${r.text}`);
+      const head = `[확인서${i + 1}] 작성: ${who} (${it.step})`; items.push({ n: i + 1, head, text: r.text });
+      blocks.push(`${head}\n${r.text}`);
     });
-    void c; return { text: blocks.join('\n\n'), terms: T, hits, count: blocks.length };
+    void c; return { text: blocks.join('\n\n'), items, terms: T, hits, count: blocks.length };
   }
   function drawPreview() {
     preview = stmtText(); const box = $('.sv2-preview');
@@ -208,10 +209,19 @@
       <div class="sv2-mask">${html}</div>
       <p class="sv2-note">가린 말: ${Object.entries(preview.hits).map(([k, n]) => `${esc(k)} ${n}곳`).join(', ') || '없음'}</p>
       <label class="sv2-confirm"><input type="checkbox" data-confirm> 위 글에 학생을 알아볼 수 있는 이름·별명·학교·연락처가 남아 있지 않은 것을 확인했습니다.</label>
-      <div class="sv2-btns"><button class="btn btn-primary" data-act="summarize" disabled>요약하기</button></div></section>`;
+      <div class="sv2-two">
+        <div class="sv2-way"><h4>A. 앱에서 바로 요약</h4><p class="sv2-note">AI 설정에 넣은 API 키로 요약합니다.</p><button class="btn btn-primary" data-act="summarize" disabled>요약하기</button></div>
+        <div class="sv2-way"><h4>B. 무료 AI(ChatGPT·Gemini·Claude)에 붙여넣기</h4>${sexual()
+          ? '<p class="sv2-note warn">성 관련 사안은 외부 AI에 붙여넣지 않도록 막아 두었습니다. A의 로컬 AI를 써 주세요.</p>'
+          : `<p class="sv2-note">① 프롬프트를 복사해 무료 AI 대화창에 붙여넣고, ② AI가 준 답을 통째로 복사해 아래에 붙여넣은 뒤 ③ 이름으로 되돌리기를 누르세요.</p>
+          <button class="btn btn-secondary" data-act="copy-prompt" disabled>① 프롬프트 복사</button>
+          <textarea data-paste rows="4" placeholder="② AI가 준 답을 여기에 붙여넣기 (기호로 된 그대로)"></textarea>
+          <button class="btn btn-secondary" data-act="paste-answer" disabled>③ 이름으로 되돌리기</button>
+          <p class="sv2-note">무료 버전은 대화 내용이 AI 학습에 쓰일 수 있습니다. 이름은 가렸지만 사안 내용은 그대로 전달되니, 각 서비스 설정에서 대화 내용을 학습에 쓰지 않도록 꺼 두세요.</p>`}</div>
+      </div></section>`;
   }
   // AI 답의 이름표가 조금 달라도(띄어쓰기, 영어 이름표 등) 읽어 낸다. 하나도 못 읽으면 받은 글을 그대로 보여 준다.
-  const KEY = { 접수요약: ['접수요약', '요약', 'summary'], 학생별: ['학생별', '학생별주장', 'students'], 쟁점: ['쟁점', 'issues'], 빠진정보: ['빠진정보', '추가확인', 'missing'] };
+  const KEY = { 접수요약: ['접수요약', '요약', 'summary'], 학생별: ['학생별', '학생별주장', '확인서별', 'students'], 공통진술: ['공통진술', '공통', 'common'], 쟁점: ['쟁점', 'issues'], 빠진정보: ['빠진정보', '추가확인', 'missing'] };
   function readAnswer(raw) {
     const t = String(raw || '').replace(/```(?:json)?/gi, '');
     let obj = null; try { obj = JSON.parse(t.slice(t.indexOf('{'), t.lastIndexOf('}') + 1)); } catch { return null; }
@@ -221,7 +231,7 @@
     if (typeof out['접수요약'] !== 'string' || !out['접수요약'].trim()) return null;
     const norm = x => { const f = {}; Object.keys(x || {}).forEach(k => { f[k.replace(/[\s_\-·()]/g, '')] = x[k]; }); return f; };
     ['학생별', '쟁점'].forEach(k => { out[k] = Array.isArray(out[k]) ? out[k].map(norm) : []; });
-    out['빠진정보'] = Array.isArray(out['빠진정보']) ? out['빠진정보'] : out['빠진정보'] ? [String(out['빠진정보'])] : [];
+    ['빠진정보', '공통진술'].forEach(k => { out[k] = Array.isArray(out[k]) ? out[k].map(v => typeof v === 'string' ? v : Object.values(v || {}).join(' ')) : out[k] ? [String(out[k])] : []; });
     return out;
   }
   function errorHelp(msg) {
@@ -230,9 +240,12 @@
     if (/429|rate|limit|quota|한도/i.test(m)) return 'AI 사용 한도에 걸렸습니다. 잠시 뒤 다시 시도하거나 AI 설정에서 다른 AI를 골라 주세요.';
     if (/로컬 AI|Ollama/i.test(m)) return '로컬 AI가 준비되지 않았습니다. AI 설정에서 로컬 AI를 먼저 설치·실행해 주세요.';
     if (/네트워크|timeout|시간이 초과|ENOTFOUND|ECONN/i.test(m)) return '인터넷 연결이 끊겼거나 학교 망에서 AI 사이트가 막혀 있을 수 있습니다.';
+    if (/빈 답|형식이 아니었/.test(m)) return 'AI가 두 번 시도해도 답을 주지 못했습니다. 잠시 뒤 다시 시도하거나, AI 설정에서 다른 모델(예: Claude, Gemini)을 골라 보세요. B 방법(무료 AI에 붙여넣기)도 쓸 수 있습니다.';
+    if (/413|too large|too long|context|길이|token/i.test(m)) return '보낸 글이 AI가 한 번에 읽을 수 있는 양을 넘었습니다. 확인서 내용을 조금 줄이거나 B 방법(무료 AI에 붙여넣기)을 써 주세요.';
     if (/가려지지 않은 말/.test(m)) return '③의 미리보기에서 남은 이름을 확인하고 ②에 추가한 뒤 다시 시도해 주세요.';
     return '';
   }
+  const sentNumbers = () => [...String((preview || {}).text || '').matchAll(/^\[확인서(\d+)\]/gm)].map(m => Number(m[1]));
   function showBusy(on) {
     const box = $('.sv2-result'); if (!box) return;
     if (on) { box.innerHTML = `<section class="card sv2-card"><h3>④ 요약 결과</h3><p class="sv2-note">요약하는 중입니다… ${sexual() ? '로컬 AI는 몇 분 걸릴 수 있습니다.' : '보통 10~30초 걸립니다.'}</p></section>`; box.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
@@ -240,30 +253,34 @@
   async function summarize(btn) {
     if (!preview) return; btn.disabled = true; btn.textContent = '요약하는 중…'; showBusy(true);
     let r;
-    try { r = await api.svAiSummary({ text: preview.text, terms: preview.terms.map(t => ({ text: t.text, kind: t.kind })), count: preview.count, localOnly: sexual() }); }
+    const off = api.onSvAiProgress ? api.onSvAiProgress(msg => { const n = $('.sv2-result .sv2-note'); if (n) n.textContent = `${msg} 중입니다… 확인서가 많으면 나눠서 보내므로 1~2분 걸릴 수 있습니다.`; btn.textContent = msg + ' 중…'; }) : null;
+    try { r = await api.svAiSummary({ items: preview.items, terms: preview.terms.map(t => ({ text: t.text, kind: t.kind })), localOnly: sexual() }); }
     catch (err) { r = { error: err.message }; }
+    if (off) off();
     btn.disabled = false; btn.textContent = '요약하기';
     if (!r || r.error || !String(r.result || '').trim()) {
-      const msg = r && r.error ? r.error : 'AI가 빈 답을 보냈습니다. 잠시 뒤 다시 시도해 주세요.';
+      const msg = (r && r.error ? r.error : 'AI가 빈 답을 보냈습니다.') + (r && r.stage ? ` (${r.stage}에서 멈춤)` : '');
       const box = $('.sv2-result'); const help = errorHelp(msg);
       if (box) { box.innerHTML = `<section class="card sv2-card"><h3>④ 요약 결과</h3><p class="sv2-note warn">요약하지 못했습니다.</p>${help ? `<p class="sv2-note">${esc(help)}</p>` : ''}<p class="sv2-note">자세한 오류: ${esc(msg)}</p></section>`; box.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
       return;
     }
     const raw = String(r.result || ''); const data = readAnswer(raw);
-    stmt.result = { at: new Date().toISOString(), engine: r.engine, data, raw: data ? '' : raw }; saveStmt(); drawResult();
+    stmt.result = { at: new Date().toISOString(), engine: r.engine, data, raw: data ? '' : raw, nums: sentNumbers() }; saveStmt(); drawResult();
     const box = $('.sv2-result'); if (box) box.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
   const real = t => M.unmask(t, cur().students || [], terms());
   function drawResult() {
     const res = stmt.result; const d = res.data; const box = $('.sv2-result'); if (!box) return;
     const list = (a, f) => (Array.isArray(a) ? a : []).map(f).join('');
-    box.innerHTML = `<section class="card sv2-card"><h3>④ 요약 결과 <small>${res.engine === 'cloud' ? '클라우드 AI' : '로컬 AI'} · 기호를 실제 이름으로 바꿔 표시합니다(이 PC 안에서만).</small></h3>
-      ${d ? `<label class="sv2-f wide"><span>접수 보고서용 요약 (고쳐 쓸 수 있습니다)</span><textarea data-sum rows="6">${esc(real(d['접수요약'] || ''))}</textarea></label>
+    box.innerHTML = `<section class="card sv2-card"><h3>④ 요약 결과 <small>${res.engine === 'cloud' ? '클라우드 AI' : res.engine === 'paste' ? '붙여넣은 답' : '로컬 AI'} · 기호를 실제 이름으로 바꿔 표시합니다(이 PC 안에서만).</small></h3>
+      ${d ? `${(() => { const w = M.balanceCheck(d, res.nums || []); return w.length ? `<div class="sv2-box warn"><h4>한쪽으로 치우쳤는지 확인해 주세요</h4>${w.map(t => `<p>${esc(real(t))}</p>`).join('')}<p>요약을 직접 고치거나, 다시 요약해 보세요.</p></div>` : (res.nums || []).length > 1 ? '<p class="sv2-note">모든 확인서의 진술이 요약에 들어갔습니다.</p>' : ''; })()}
+      <label class="sv2-f wide"><span>접수 보고서용 요약 (고쳐 쓸 수 있습니다)</span><textarea data-sum rows="6">${esc(real(d['접수요약'] || ''))}</textarea></label>
       <div class="sv2-btns"><button class="btn btn-primary" data-act="sum-to-case">사안 내용(접수 보고서)에 넣기</button><button class="btn btn-secondary" data-act="sum-copy">요약 복사</button><button class="btn btn-secondary" data-act="issue-copy">쟁점 정리 복사(사안조사 보고서용)</button></div>
-      <h4 class="sv2-sub">학생별 주장</h4><table class="sv2-tbl"><tr><th>학생</th><th>주장</th><th>근거</th></tr>${list(d['학생별'], x => `<tr><td>${esc(real(String(x['학생'] || '')))}</td><td>${esc(real(String(x['주장'] || '')))}</td><td>${esc(String(x['근거'] || ''))}</td></tr>`)}</table>
+      <h4 class="sv2-sub">확인서별 주장</h4><table class="sv2-tbl"><tr><th>확인서</th><th>학생</th><th>주장</th></tr>${list(d['학생별'], x => `<tr><td>${esc(String(x['확인서'] || x['근거'] || ''))}</td><td>${esc(real(String(x['학생'] || '')))}</td><td>${esc(real(String(x['주장'] || '')))}</td></tr>`)}</table>
+      ${(d['공통진술'] || []).length ? `<h4 class="sv2-sub">여러 학생이 똑같이 진술한 내용</h4><ul class="sv2-ul">${list(d['공통진술'], x => `<li>${esc(real(String(x)))}</li>`)}</ul>` : ''}
       <h4 class="sv2-sub">쟁점(서로 다른 주장)</h4><table class="sv2-tbl"><tr><th>쟁점</th><th>피해관련 주장</th><th>가해관련 주장</th><th>목격 진술</th><th>근거</th></tr>${list(d['쟁점'], x => `<tr>${['쟁점', '피해관련주장', '가해관련주장', '목격진술'].map(k => `<td>${esc(real(String(x[k] || '')))}</td>`).join('')}<td>${esc(x['근거'] || '')}</td></tr>`)}</table>
       ${(d['빠진정보'] || []).length ? `<h4 class="sv2-sub">추가로 확인할 것</h4><ul class="sv2-ul">${list(d['빠진정보'], x => `<li>${esc(real(String(x)))}</li>`)}</ul>` : ''}`
-      : `<p class="sv2-note warn">AI가 정해진 형식으로 답하지 않아 받은 글을 그대로 보여 드립니다.</p><textarea data-sum rows="10">${esc(real(res.raw || ''))}</textarea><div class="sv2-btns"><button class="btn btn-secondary" data-act="sum-copy">복사</button></div>`}
+      : `<p class="sv2-note warn">AI 답이 정해진 형식이 아니어서, 받은 글에서 이름만 되돌려 보여 드립니다.</p><textarea data-sum rows="10">${esc(real(res.raw || ''))}</textarea><div class="sv2-btns"><button class="btn btn-secondary" data-act="sum-copy">복사</button></div>`}
       <p class="sv2-note warn">AI 요약은 초안입니다. 확인서에 없는 내용, 바뀐 이름·날짜가 없는지 원문과 꼭 대조하세요.</p></section>`;
   }
   async function stmtAct(act, i, el) {
@@ -273,6 +290,18 @@
       'del-term'() { stmt.terms.splice(i, 1); saveStmt(); drawStmt(); },
       preview() { drawPreview(); },
       summarize() { return summarize(el); },
+      async 'copy-prompt'() {
+        if (!preview || sexual()) return;
+        const text = `${M.SUMMARY_PROMPT}\n\n작성 확인서 ${preview.count}건\n\n${preview.text}\n\n위 확인서를 정리해 앞에서 말한 JSON 형식 하나로만 답하세요.`;
+        await api.writeRichClipboard(text, ''); toast('프롬프트를 복사했습니다. 무료 AI 대화창에 붙여넣으세요.');
+      },
+      'paste-answer'() {
+        const raw = ($('[data-paste]') || {}).value || '';
+        if (!raw.trim()) return toast('AI가 준 답을 먼저 붙여넣어 주세요.');
+        const data = readAnswer(raw);
+        stmt.result = { at: new Date().toISOString(), engine: 'paste', data, raw: data ? '' : raw, nums: sentNumbers() }; saveStmt(); drawResult();
+        const box = $('.sv2-result'); if (box) box.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      },
       'sum-to-case'() { const t = $('[data-sum]').value.trim(); const c = cur(); if (c.summary && c.summary !== t && !confirm('사안 정보의 사안 내용을 이 요약으로 바꿀까요? 지금 적힌 내용은 사라집니다.')) return; setCase('summary', t); toast('사안 내용에 넣었습니다. 사안접수 보고서(서식10)와 관련 서식에 반영됩니다.'); },
       async 'sum-copy'() { await api.writeRichClipboard($('[data-sum]').value, ''); toast('복사했습니다.'); },
       async 'issue-copy'() { const d = stmt.result.data || {}; const t = (d['쟁점'] || []).map((x, k) => `주요 쟁점 ${k + 1}. ${real(x['쟁점'] || '')}\n • 피해(관련) 학생의 주장: ${real(x['피해관련주장'] || '')}\n • 가해(관련) 학생의 주장: ${real(x['가해관련주장'] || '')}\n • 목격학생의 진술: ${real(x['목격진술'] || '')}\n • 근거: ${x['근거'] || ''}`).join('\n\n'); await api.writeRichClipboard(t, ''); toast('쟁점 정리를 복사했습니다. 사안조사 보고서(서식12)의 쟁점 칸에 붙여넣으세요.'); }
@@ -416,7 +445,8 @@
     if (t.closest('.sv2-paper')) { const p = t.closest('.svp'); if (p) readPara(p.dataset.pid !== undefined ? p : t); return; }
     if (d.search !== undefined) return runSearch(t.value);
     if (d.si !== undefined) { stmt.items[d.si][d.key] = t.value; preview = null; const pv = $('.sv2-preview'); if (pv) pv.innerHTML = ''; return saveStmt(); }
-    if (d.confirm !== undefined) { const b = $('[data-act=summarize]'); if (b) b.disabled = !t.checked; return; }
+    if (d.confirm !== undefined) { root.querySelectorAll('[data-act=summarize],[data-act=copy-prompt],[data-act=paste-answer]').forEach(b => { b.disabled = !t.checked; }); return; }
+    if (d.paste !== undefined) return;
     if (d.sum !== undefined) return;
     if (d.scope === 'case') return setCase(d.key, t.type === 'checkbox' ? t.checked : t.value);
     if (d.scope === 'profile') { profile[d.key] = t.value; return persist('profile'); }

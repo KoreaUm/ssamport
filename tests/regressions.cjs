@@ -457,8 +457,47 @@ test('statement summaries hide every related student name before anything leaves
   assert.deepEqual(M.leftovers('김민수가 그랬다',terms),['김민수','민수']);
   assert.equal(M.unmask('[가해관련1]이 [피해관련A]를 밀었고 목격학생1이 봄',students),'이서준이 김민수를 밀었고 최하은이 봄');
   assert.equal(M.unmask('[가린말1]이라고 부름, [학교1] 앞',students,terms),'짱구이라고 부름, 행복중학교 앞');
+  // 앱 안 요약과 '프롬프트 복사'가 같은 지시문을 쓰고, 지시문에 기호를 그대로 쓰라는 말이 있어야 붙여넣은 답을 되돌릴 수 있다.
+  assert(M.SUMMARY_PROMPT.includes('기호를 그대로 쓰고'));
+  assert(read('main.js').includes("require('./src/sv/summarize')"));
+  assert(read('src/sv/summarize.js').includes("const { SUMMARY_PROMPT } = require('./mask')"));
+  assert.equal(M.unmask('**요약** 피해관련A가 가해관련2에게',students),'**요약** 김민수가 박지에게');
   const main=read('main.js');
   assert(/if \(cloud && left\.length\) return \{ error/.test(main),'클라우드 전송 전 남은 이름 검사');
+});
+
+test('long statement sets are summarized in two balanced stages and survive empty AI answers', async () => {
+  const {summarizeStatements,STATEMENT_PROMPT}=require('../src/sv/summarize');
+  const M=require('../src/sv/mask');
+  const items=Array.from({length:12},(_,i)=>({n:i+1,head:`[확인서${i+1}] 작성: [${i?'가해관련'+i:'피해관련A'}] (최초)`,text:i?'짧게 부인함':'아주 길게 쓴 신고 내용 '.repeat(80)}));
+  const calls=[];let empty=1;
+  const call=async(system,user)=>{
+    calls.push({system,len:user.length});
+    if(system===STATEMENT_PROMPT){
+      if(empty-->0)return{result:''}; // 첫 답은 비어 있어도 다시 묻는다
+      const nums=[...user.matchAll(/\[확인서(\d+)\]/g)].map(m=>Number(m[1])).filter(n=>n!==7); // 7번은 AI가 빠뜨림
+      return{result:JSON.stringify({'확인서별':nums.map(n=>({'확인서':'확인서'+n,'학생':'[x]','주장':'주장'+n+'라고 진술함'}))})};
+    }
+    assert(user.includes('(정리되지 않아 원문 일부)'),'빠진 확인서는 원문으로 넘김');
+    return{result:JSON.stringify({'접수요약':'요약(확인서1, 확인서2)','쟁점':[],'학생별':[]})};
+  };
+  const steps=[];const r=await summarizeStatements(items,call,s=>steps.push(s));
+  assert.equal(r.staged,true);assert.deepEqual(r.missing,[7]);
+  const out=JSON.parse(r.result);
+  assert.equal(out['학생별'].length,12,'확인서마다 한 줄');
+  assert.deepEqual(out['학생별'].map(x=>x['확인서']),items.map(it=>'확인서'+it.n));
+  assert(calls.filter(c=>c.system===STATEMENT_PROMPT).every(c=>c.len<9000),'한 번에 보내는 양을 나눔');
+  assert(steps.includes('전체 요약')&&steps.some(s=>s.startsWith('확인서 정리')));
+  // 두 번 모두 빈 답이면 어느 단계에서 멈췄는지 알려 준다
+  const fail=await summarizeStatements(items,async()=>({result:''}));
+  assert.match(fail.error,/빈 답/);assert.match(fail.stage,/1단계/);
+  // 확인서가 적으면 한 번에 요약
+  const one=await summarizeStatements(items.slice(1,3),async()=>({result:'{"접수요약":"a"}'}));
+  assert.equal(one.staged,false);
+  // 중립성 점검: 요약에 빠진 확인서와 출처 없는 단정 문장을 찾는다
+  const w=M.balanceCheck({'접수요약':'[가해관련1]이 따돌렸다(확인서1).','학생별':[{'확인서':'확인서1'}]},[1,2]);
+  assert(w.some(t=>t.includes('확인서2')));assert(w.some(t=>t.includes('누가 한 말인지')));
+  assert(M.SUMMARY_PROMPT.includes('같은 무게'));
 });
 
 test('school violence deadlines follow the guidebook counting rules', () => {

@@ -3194,40 +3194,38 @@ ipcMain.handle('sv-row-op', (_e, id, ops, op) => svEngine().rowOp(id, ops || [],
 ipcMain.handle('sv-search-text', () => svEngine().searchIndex());
 // 학생 작성 확인서 요약: 화면에서 가린 글만 받는다. 보내기 직전에 가렸어야 할 말이 남았는지 한 번 더 확인하고,
 // 클라우드로 보낼 때는 남은 것이 하나라도 있으면 보내지 않는다. 성 관련 사안은 화면에서 로컬 AI만 고른다.
-const SV_SUMMARY_SYSTEM = [
-  '당신은 학교폭력 책임교사를 돕는 문서 정리 도우미입니다. 아래는 학생들이 직접 쓴 작성 확인서입니다.',
-  '학생 이름·학교·연락처는 [피해관련A], [가해관련1], [목격학생1], [학교1] 같은 기호로 가려져 있습니다. 기호를 그대로 쓰고, 실제 이름을 추측하거나 만들지 마세요.',
-  '확인서에 적힌 내용만 쓰세요. 적혀 있지 않은 사실, 동기, 감정, 결과를 덧붙이지 마세요. 날짜·시간·장소·횟수가 없으면 비워 두세요.',
-  '누가 잘못했는지 판단하지 말고 "○○은 ~라고 진술함"처럼 각자의 주장으로 쓰세요. "피해학생/가해학생" 대신 "피해관련/가해관련" 표현을 쓰세요.',
-  '반드시 한국어로, 아래 JSON 하나만 출력하세요. 설명이나 코드블록은 쓰지 마세요.',
-  '{"접수요약":"사안접수 보고서의 내용 칸에 넣을 3~6문장. 육하원칙(언제, 어디서, 누가, 누구에게, 무엇을, 어떻게)으로 간략히. 각 문장 끝에 근거 확인서 번호를 (확인서1, 확인서3)처럼 붙임",',
-  ' "학생별":[{"학생":"기호","주장":"그 학생 확인서의 핵심 1~2문장","근거":"확인서 번호"}],',
-  ' "쟁점":[{"쟁점":"서로 말이 다르거나 확인이 필요한 점","피해관련주장":"","가해관련주장":"","목격진술":"","근거":"확인서 번호"}],',
-  ' "빠진정보":["확인서에 없어 추가 조사가 필요한 정보(예: 정확한 날짜, 장소)"]}'
-].join('\n');
-ipcMain.handle('sv-ai-summary', async (_e, payload = {}) => {
+// 학생 작성 확인서 요약: 화면에서 가린 글만 받는다. 보내기 직전에 가렸어야 할 말이 남았는지 한 번 더 확인하고,
+// 클라우드로 보낼 때는 남은 것이 하나라도 있으면 보내지 않는다. 성 관련 사안은 화면에서 로컬 AI만 고른다.
+// 확인서가 많으면 src/sv/summarize.js가 나눠 보낸다.
+ipcMain.handle('sv-ai-summary', async (event, payload = {}) => {
   try {
     const { leftovers } = require('./src/sv/mask');
-    const text = String(payload.text || '').slice(0, 60000);
-    if (!text.trim()) return { error: '요약할 확인서 내용이 없습니다.' };
-    const left = leftovers(text, payload.terms || []);
+    const { summarizeStatements } = require('./src/sv/summarize');
+    const items = (Array.isArray(payload.items) ? payload.items : []).map(it => ({ n: Number(it.n), head: String(it.head || ''), text: String(it.text || '').slice(0, 20000) }));
+    if (!items.some(it => it.text.trim())) return { error: '요약할 확인서 내용이 없습니다.' };
+    const left = leftovers(items.map(it => it.head + '\n' + it.text).join('\n'), payload.terms || []);
     const engine = String(db.getSetting('ai_engine', 'local_lite'));
     const provider = ['claude', 'gemini', 'groq', 'openrouter'].includes(engine) ? engine : (engine === 'cloud' ? db.getSetting('ai_provider', 'claude') : '');
     const apiKey = db.getSetting('ai_api_key', '');
     const cloud = !payload.localOnly && !!(provider && apiKey);
     if (cloud && left.length) return { error: `가려지지 않은 말이 남아 있어 보내지 않았습니다: ${left.slice(0, 5).join(', ')}` };
-    const prompt = `작성 확인서 ${payload.count || ''}건\n\n${text}`;
+    let call;
     if (cloud) {
       const defaults = { gemini: 'gemini-2.5-flash', groq: 'openai/gpt-oss-20b', openrouter: 'google/gemma-4-31b-it:free', claude: 'claude-haiku-4-5-20251001' };
-      const r = await runAiProvider(provider, apiKey, db.getSetting('ai_model', '') || defaults[provider], '', { system: SV_SUMMARY_SYSTEM, userPrompt: prompt, maxTokens: 8000, json: true });
-      return { ...r, engine: 'cloud', provider };
+      const model = db.getSetting('ai_model', '') || defaults[provider];
+      call = (system, user, maxTokens) => runAiProvider(provider, apiKey, model, '', { system, userPrompt: user, maxTokens, json: true });
+    } else {
+      const local = ['local_lite', 'local_basic', 'local_pro'].includes(engine) ? engine : 'local_lite';
+      const status = await getOllamaStatus(local);
+      if (!status.ready) return { error: (status.message || '로컬 AI가 아직 준비되지 않았습니다.') + ' 설정 → AI에서 로컬 AI를 먼저 준비해 주세요.' };
+      call = async (system, user, maxTokens) => {
+        const r = await requestOllamaJson('/api/generate', { model: getOllamaModelForEngine(local), stream: false, think: false, format: 'json', prompt: system + '\n\n' + user, options: { temperature: 0.2, num_ctx: 16384, num_predict: maxTokens } }, 300000);
+        return r.ok ? { result: r.data?.response || '' } : { error: r.error || 'AI 호출에 실패했습니다.' };
+      };
     }
-    const local = ['local_lite', 'local_basic', 'local_pro'].includes(engine) ? engine : 'local_lite';
-    const status = await getOllamaStatus(local);
-    if (!status.ready) return { error: (status.message || '로컬 AI가 아직 준비되지 않았습니다.') + ' 설정 → AI에서 로컬 AI를 먼저 준비해 주세요.' };
-    const r = await requestOllamaJson('/api/generate', { model: getOllamaModelForEngine(local), stream: false, think: false, format: 'json', prompt: SV_SUMMARY_SYSTEM + '\n\n' + prompt, options: { temperature: 0.2, num_ctx: 16384, num_predict: 2000 } }, 300000);
-    if (!r.ok) return { error: r.error || 'AI 호출에 실패했습니다.' };
-    return { result: r.data?.response || '', engine: 'local' };
+    const onStep = msg => { try { event.sender.send('sv-ai-progress', msg); } catch (_) {} };
+    const r = await summarizeStatements(items, call, onStep);
+    return { ...r, engine: cloud ? 'cloud' : 'local', provider };
   } catch (err) { return { error: err.message }; }
 });
 ipcMain.handle('sv-ai-engine', () => {
