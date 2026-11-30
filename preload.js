@@ -377,5 +377,7 @@ contextBridge.exposeInMainWorld('nativeApi', {
   svRowOp: (id, ops, op) => ipcRenderer.invoke('sv-row-op', id, ops, op),
   svSearchText: () => ipcRenderer.invoke('sv-search-text'),
   svSave: (job) => ipcRenderer.invoke('sv-save', job),
+  svAiSummary: (payload) => ipcRenderer.invoke('sv-ai-summary', payload),
+  svAiEngine: () => ipcRenderer.invoke('sv-ai-engine'),
   svSaveMany: (jobs, folderName) => ipcRenderer.invoke('sv-save-many', jobs, folderName),
 });

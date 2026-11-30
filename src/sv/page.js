@@ -65,6 +65,7 @@
     root.innerHTML = '<div class="sv2"><aside class="sv2-nav"></aside><main class="sv2-main"></main><aside class="sv2-side"></aside></div>';
     root.addEventListener('click', onClick); root.addEventListener('input', onInput); root.addEventListener('change', onChange);
     root.addEventListener('focusin', onFocus); root.addEventListener('paste', onPaste);
+    root.addEventListener('keydown', e => { const t = e.target; if (t.dataset && t.dataset.term !== undefined && e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); const v = t.value.trim(); if (v && !stmt.terms.includes(v)) { stmt.terms.push(v); saveStmt(); } drawStmt().then(() => { const n = $('[data-term]'); if (n) n.focus(); }); } });
     drawNav(); await open(view.kind === 'doc' ? view : { kind: 'home' });
   }
   const $ = s => root.querySelector(s);
@@ -77,6 +78,7 @@
         <button class="btn btn-secondary btn-sm" data-act="new-case">+ 새 사안</button>
       </div>
       <button class="sv2-item main ${view.kind === 'home' ? 'on' : ''}" data-view="home"><span>🗂 사안 정보 · 관련 학생</span></button>
+      <button class="sv2-item main ${view.kind === 'stmt' ? 'on' : ''}" data-view="stmt"><span>🤖 확인서 요약(AI, 이름 가림)</span></button>
       <button class="sv2-item main ${view.kind === 'profile' ? 'on' : ''}" data-view="profile"><span>🏫 학교·담당자·전담기구</span></button>
       <button class="sv2-item main ${view.kind === 'search' ? 'on' : ''}" data-view="search"><span>🔎 가이드북 전체 검색</span></button>
       ${grp('common', '처음에 볼 것', item('G-submit') + item('F체크리스트') + item('G-flow') + item('G-qna'))}
@@ -92,6 +94,7 @@
     if (v.kind === 'home') return drawHome();
     if (v.kind === 'profile') return drawProfile();
     if (v.kind === 'search') return drawSearch();
+    if (v.kind === 'stmt') return drawStmt();
     $('.sv2-main').innerHTML = '<div class="sv2-loading">불러오는 중…</div>';
     try { await drawDoc(my); } catch (err) { $('.sv2-main').innerHTML = `<div class="sv2-loading">문서를 여는 중 문제가 생겼습니다.<br>${esc(err.message)}</div>`; }
   }
@@ -134,7 +137,7 @@
       <div class="sv2-chips">${ck('athlete', '학생선수')}${ck('disabled', '장애학생')}${ck('special', '특수교육대상자')}${ck('multi', '다문화학생')}${ck('nk', '탈북학생')}</div>
       <details><summary>긴급조치 · 심의위원회 조치</summary><div class="sv2-fields"><label class="sv2-f wide"><span>긴급조치(한 줄에 하나)</span><textarea data-st="${i}" data-key="emergency" rows="2" placeholder="${/가해/.test(s.role) ? '6호 출석정지 4일(2026. 3. 16. ~ 3. 19.)' : '1호 심리상담 및 조언'}">${esc(s.emergency || '')}</textarea></label>${f('emDate', '긴급조치 일자', 'date')}<label class="sv2-f wide"><span>심의위원회 조치(한 줄에 하나)</span><textarea data-st="${i}" data-key="measures" rows="2" placeholder="제3호 학교에서의 봉사 3시간">${esc(s.measures || '')}</textarea></label>${f('due', '1·2·3호 이행기한', 'date')}</div></details></div>`;
   }
-  const privacyNote = () => `<section class="sv2-box"><h4>개인정보</h4><p>입력한 사안·학생 정보는 이 PC의 로그인 계정 안에만 저장되며 서버나 AI로 보내지 않습니다. 업무가 끝난 사안은 삭제해 주세요.</p></section>`;
+  const privacyNote = () => `<section class="sv2-box"><h4>개인정보</h4><p>입력한 사안·학생 정보와 확인서 내용은 이 PC의 로그인 계정 안에만 저장되며 서버에 동기화되지 않습니다. 확인서 요약에서 클라우드 AI를 쓸 때도 이름·학교·연락처를 가린 글만 보냅니다. 업무가 끝난 사안은 삭제해 주세요.</p></section>`;
   function drawDeadline() {
     const d = C.deadlines(cur());
     $('.sv2-side').innerHTML = `<section class="sv2-box"><h4>처리 기한</h4>${d ? `<dl><dt>사안접수 보고(48시간, 주말 포함)</dt><dd>${d.report48}까지</dd><dt>즉시분리 최대(초일 산입 7일)</dt><dd>${C.ymdw(d.sep7)}까지</dd><dt>전담기구~보고·요청(14일)</dt><dd>${C.ymdw(d.d14)}까지</dd><dt>연기 시(21일, 내부결재 필수)</dt><dd>${C.ymdw(d.d21)}까지</dd><dt>관계회복 숙려제도(28일)</dt><dd>${C.ymdw(d.d28)}까지</dd></dl><small>접수 당일은 빼고 셌으며(분리는 당일 포함), 말일이 토·일이면 다음 월요일로 넘겼습니다. 말일이 공휴일이면 그다음 날로 직접 확인해 주세요. 교육활동이 끝난 뒤 인지했다면 분리는 다음 교육활동일부터 셉니다.</small>` : '<p>접수일을 입력하면 자동으로 계산됩니다.</p>'}</section>${privacyNote()}`;
@@ -153,6 +156,102 @@
     const words = q.trim().split(/\s+/).filter(Boolean); const box = $('.sv2-hits'); if (!words.length) { box.innerHTML = ''; return; }
     const hits = searchIdx.filter(d => words.every(w => d.text.includes(w) || d.title.includes(w))).slice(0, 40);
     box.innerHTML = hits.map(d => { const i = Math.max(0, d.text.indexOf(words[0]) - 40); let t = esc(d.text.slice(i, i + 170)); words.forEach(w => { t = t.split(esc(w)).join(`<mark>${esc(w)}</mark>`); }); const k = byId[d.id]; return `<button class="sv2-hit" data-open="${d.id}" data-find="${esc(words[0])}"><b>${k.kind === 'doc' ? '공문' + k.no : k.kind === 'form' ? '서식' + k.no : '설명'} · ${esc(d.title)}</b><span>…${t}…</span></button>`; }).join('') || '<p>찾는 내용이 없습니다.</p>';
+  }
+
+  // ── 확인서 요약(AI) ───────────────────────────────────────────────
+  // 확인서는 손으로 옮겨 적는 것이 기본이다. 학생 글씨는 글자 인식이 잘 안 되므로 사진 읽기는 보조로만 둔다.
+  const M = window.SvMask;
+  let stmt = null, stmtCase = null, preview = null;
+  async function loadStmt() { if (stmtCase !== caseId) { stmt = parse(await api.getSetting('sv_stmt_' + caseId, ''), {}); stmtCase = caseId; } stmt.items = stmt.items || []; stmt.terms = stmt.terms || []; return stmt; }
+  let stmtTimer = null;
+  function saveStmt() { const id = caseId, data = JSON.stringify(stmt); clearTimeout(stmtTimer); stmtTimer = setTimeout(() => api.setSetting('sv_stmt_' + id, data), 300); }
+  const sexual = () => (cur().types || []).includes('성폭력');
+  function terms() { const c = cur(); const x = C.makeCtx(profile, c, { id: '' }); return M.buildTerms({ students: c.students || [], schools: [profile.school, ...x.students.map(s => s.school), c.otherSchool], extra: stmt.terms }); }
+  async function drawStmt() {
+    const main = $('.sv2-main');
+    if (caseId === NONE) { main.innerHTML = '<div class="sv2-empty"><h3>사안을 먼저 만들어 주세요</h3><p>관련 학생 명단으로 이름을 가리기 때문에, 사안 정보에 관련 학생을 먼저 입력해야 합니다.</p><button class="btn btn-primary" data-act="new-case">+ 새 사안 만들기</button></div>'; $('.sv2-side').innerHTML = ''; return; }
+    await loadStmt(); preview = null;
+    const c = cur(); const names = (c.students || []).filter(s => s.name);
+    if (!stmt.items.length) stmt.items = names.map(s => ({ id: 's' + Math.random().toString(36).slice(2, 8), who: s.name, step: '최초', text: '' }));
+    const opts = w => names.map(s => `<option ${s.name === w ? 'selected' : ''} value="${esc(s.name)}">${esc(s.name)} (${esc(s.role || '구분 없음')})</option>`).join('') + `<option value="" ${!w ? 'selected' : ''}>명단에 없는 학생</option>`;
+    main.innerHTML = `
+      <section class="card sv2-card"><h3>① 학생 작성 확인서 옮겨 적기 <small>확인서에 쓴 그대로 입력하세요. 맞춤법은 고치지 않아도 됩니다.</small></h3>
+        ${stmt.items.map((it, i) => `<div class="sv2-stmt"><div class="sv2-stmt-head"><b>확인서${i + 1}</b><select data-si="${i}" data-key="who">${opts(it.who)}</select><select data-si="${i}" data-key="step">${['최초', '추가', '목격'].map(o => `<option ${o === it.step ? 'selected' : ''}>${o}</option>`).join('')}</select><label class="btn btn-secondary btn-sm sv2-ocr">사진에서 글자 읽기<input type="file" accept="image/*" data-ocr="${i}" hidden></label><button data-act="del-stmt" data-i="${i}" title="삭제">×</button></div>
+          <textarea data-si="${i}" data-key="text" rows="5" placeholder="예) 3월 10일 점심시간에 교실에서 ○○이가 내 필통을 던지고 놀렸다. 그 전에도 …">${esc(it.text)}</textarea></div>`).join('')}
+        <button class="btn btn-secondary btn-sm" data-act="add-stmt">+ 확인서 추가</button>
+        <p class="sv2-note">관련 학생 명단에 있는 이름(성을 뺀 이름 포함), 학교명, 전화번호, 학번은 자동으로 가립니다. 확인서에 나오는 다른 사람 이름·별명·학원 이름 등은 아래에 적어 주세요.</p>
+      </section>
+      <section class="card sv2-card"><h3>② 더 가릴 말 <small>별명, 명단에 없는 친구 이름, 학원·PC방 이름, SNS 아이디 등</small></h3>
+        <div class="sv2-terms">${stmt.terms.map((t, i) => `<span class="sv2-term">${esc(t)}<button data-act="del-term" data-i="${i}">×</button></span>`).join('')}<input data-term placeholder="입력 후 Enter"></div></section>
+      <div class="sv2-btns"><button class="btn btn-primary" data-act="preview">AI로 보낼 내용 확인하기</button></div>
+      <div class="sv2-preview"></div><div class="sv2-result"></div>`;
+    if (stmt.result) drawResult();
+    const eng = await api.svAiEngine();
+    $('.sv2-side').innerHTML = `<section class="sv2-box ${eng.cloud && !sexual() ? 'warn' : ''}"><h4>AI 연결</h4><p>${sexual() ? '💻 성 관련 사안이라 <b>로컬 AI(내 컴퓨터)</b>로만 요약합니다. 외부로 아무것도 보내지 않습니다.' : eng.cloud ? `☁️ 클라우드 AI(${esc(eng.provider)})로 보냅니다. <b>이름 등을 가린 글만</b> 보내며, 가려지지 않은 말이 남아 있으면 보내지 않습니다.` : '💻 로컬 AI(내 컴퓨터)로 요약합니다. 외부로 보내지 않습니다.'}</p><small>AI 종류는 설정 → AI에서 바꿀 수 있습니다.</small></section>
+      <section class="sv2-box"><h4>가이드북 기준</h4><p>사안접수 보고서는 상세히 조사한 뒤 쓰는 것이 아니라, 신고 내용을 토대로 육하원칙에 따라 <b>간략히</b> 써서 48시간 안에 보고합니다.</p><p>피해·가해를 나누지 말고 ‘관련 학생’으로 쓰며, 서로 주장이 다른 부분은 사안조사 보고서의 ‘쟁점 사안’에 주장과 근거를 나눠 적습니다.</p><p>AI 요약은 초안입니다. 확인서에 없는 내용이 들어가지 않았는지 반드시 대조해 주세요.</p></section>${privacyNote()}`;
+  }
+  function stmtText() {
+    const T = terms(); const c = cur(); const blocks = []; const hits = {};
+    stmt.items.forEach((it, i) => {
+      if (!String(it.text || '').trim()) return;
+      const who = it.who ? M.mask(it.who, T).text : '[명단 외 학생]';
+      const r = M.mask(it.text, T); r.hits.forEach(h => { hits[h.code] = (hits[h.code] || 0) + h.n; });
+      blocks.push(`[확인서${i + 1}] 작성: ${who} (${it.step})\n${r.text}`);
+    });
+    void c; return { text: blocks.join('\n\n'), terms: T, hits, count: blocks.length };
+  }
+  function drawPreview() {
+    preview = stmtText(); const box = $('.sv2-preview');
+    if (!preview.count) { box.innerHTML = '<p class="sv2-note warn">입력한 확인서 내용이 없습니다.</p>'; return; }
+    const html = esc(preview.text).replace(/\[(?!확인서)([^\]\n]{1,20})\]/g, '<mark>[$1]</mark>');
+    box.innerHTML = `<section class="card sv2-card"><h3>③ AI로 보낼 내용 <small>노란색이 가린 부분입니다. 가려지지 않은 이름·별명이 보이면 ②에 추가하세요.</small></h3>
+      <div class="sv2-mask">${html}</div>
+      <p class="sv2-note">가린 말: ${Object.entries(preview.hits).map(([k, n]) => `${esc(k)} ${n}곳`).join(', ') || '없음'}</p>
+      <label class="sv2-confirm"><input type="checkbox" data-confirm> 위 글에 학생을 알아볼 수 있는 이름·별명·학교·연락처가 남아 있지 않은 것을 확인했습니다.</label>
+      <div class="sv2-btns"><button class="btn btn-primary" data-act="summarize" disabled>요약하기</button></div></section>`;
+  }
+  async function summarize(btn) {
+    if (!preview) return; btn.disabled = true; btn.textContent = '요약하는 중… (로컬 AI는 몇 분 걸릴 수 있습니다)';
+    const r = await api.svAiSummary({ text: preview.text, terms: preview.terms.map(t => ({ text: t.text, kind: t.kind })), count: preview.count, localOnly: sexual() });
+    btn.disabled = false; btn.textContent = '요약하기';
+    if (r.error) return toast('요약하지 못했습니다: ' + r.error);
+    let data = null; const raw = String(r.result || ''); try { data = JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1)); } catch { data = null; }
+    stmt.result = { at: new Date().toISOString(), engine: r.engine, data, raw: data ? '' : raw }; saveStmt(); drawResult();
+  }
+  const real = t => M.unmask(t, cur().students || []);
+  function drawResult() {
+    const res = stmt.result; const d = res.data; const box = $('.sv2-result'); if (!box) return;
+    const list = (a, f) => (Array.isArray(a) ? a : []).map(f).join('');
+    box.innerHTML = `<section class="card sv2-card"><h3>④ 요약 결과 <small>${res.engine === 'cloud' ? '클라우드 AI' : '로컬 AI'} · 기호를 실제 이름으로 바꿔 표시합니다(이 PC 안에서만).</small></h3>
+      ${d ? `<label class="sv2-f wide"><span>접수 보고서용 요약 (고쳐 쓸 수 있습니다)</span><textarea data-sum rows="6">${esc(real(d['접수요약'] || ''))}</textarea></label>
+      <div class="sv2-btns"><button class="btn btn-primary" data-act="sum-to-case">사안 내용(접수 보고서)에 넣기</button><button class="btn btn-secondary" data-act="sum-copy">요약 복사</button><button class="btn btn-secondary" data-act="issue-copy">쟁점 정리 복사(사안조사 보고서용)</button></div>
+      <h4 class="sv2-sub">학생별 주장</h4><table class="sv2-tbl"><tr><th>학생</th><th>주장</th><th>근거</th></tr>${list(d['학생별'], x => `<tr><td>${esc(real(x['학생'] || ''))}</td><td>${esc(real(x['주장'] || ''))}</td><td>${esc(x['근거'] || '')}</td></tr>`)}</table>
+      <h4 class="sv2-sub">쟁점(서로 다른 주장)</h4><table class="sv2-tbl"><tr><th>쟁점</th><th>피해관련 주장</th><th>가해관련 주장</th><th>목격 진술</th><th>근거</th></tr>${list(d['쟁점'], x => `<tr>${['쟁점', '피해관련주장', '가해관련주장', '목격진술'].map(k => `<td>${esc(real(x[k] || ''))}</td>`).join('')}<td>${esc(x['근거'] || '')}</td></tr>`)}</table>
+      ${(d['빠진정보'] || []).length ? `<h4 class="sv2-sub">추가로 확인할 것</h4><ul class="sv2-ul">${list(d['빠진정보'], x => `<li>${esc(real(String(x)))}</li>`)}</ul>` : ''}`
+      : `<p class="sv2-note warn">AI가 정해진 형식으로 답하지 않아 받은 글을 그대로 보여 드립니다.</p><textarea data-sum rows="10">${esc(real(res.raw || ''))}</textarea><div class="sv2-btns"><button class="btn btn-secondary" data-act="sum-copy">복사</button></div>`}
+      <p class="sv2-note warn">AI 요약은 초안입니다. 확인서에 없는 내용, 바뀐 이름·날짜가 없는지 원문과 꼭 대조하세요.</p></section>`;
+  }
+  async function stmtAct(act, i, el) {
+    const A = {
+      'add-stmt'() { stmt.items.push({ id: 's' + Date.now(), who: '', step: '최초', text: '' }); saveStmt(); drawStmt(); },
+      'del-stmt'() { if (String(stmt.items[i].text || '').trim() && !confirm('이 확인서 입력 내용을 지울까요?')) return; stmt.items.splice(i, 1); saveStmt(); drawStmt(); },
+      'del-term'() { stmt.terms.splice(i, 1); saveStmt(); drawStmt(); },
+      preview() { drawPreview(); },
+      summarize() { return summarize(el); },
+      'sum-to-case'() { const t = $('[data-sum]').value.trim(); const c = cur(); if (c.summary && c.summary !== t && !confirm('사안 정보의 사안 내용을 이 요약으로 바꿀까요? 지금 적힌 내용은 사라집니다.')) return; setCase('summary', t); toast('사안 내용에 넣었습니다. 사안접수 보고서(서식10)와 관련 서식에 반영됩니다.'); },
+      async 'sum-copy'() { await api.writeRichClipboard($('[data-sum]').value, ''); toast('복사했습니다.'); },
+      async 'issue-copy'() { const d = stmt.result.data || {}; const t = (d['쟁점'] || []).map((x, k) => `주요 쟁점 ${k + 1}. ${real(x['쟁점'] || '')}\n • 피해(관련) 학생의 주장: ${real(x['피해관련주장'] || '')}\n • 가해(관련) 학생의 주장: ${real(x['가해관련주장'] || '')}\n • 목격학생의 진술: ${real(x['목격진술'] || '')}\n • 근거: ${x['근거'] || ''}`).join('\n\n'); await api.writeRichClipboard(t, ''); toast('쟁점 정리를 복사했습니다. 사안조사 보고서(서식12)의 쟁점 칸에 붙여넣으세요.'); }
+    }[act];
+    if (A) { await A(); return true; } return false;
+  }
+  async function readImage(input) {
+    const i = Number(input.dataset.ocr), f = input.files[0]; if (!f) return;
+    toast('사진에서 글자를 읽는 중입니다(이 PC 안에서 처리)…');
+    const b64 = await new Promise(res => { const r = new FileReader(); r.onload = () => res(String(r.result).split(',')[1]); r.readAsDataURL(f); });
+    const r = await api.ocrImage(b64, 'kor'); input.value = '';
+    if (r.error || !String(r.text || '').trim()) return toast('글자를 읽지 못했습니다. 직접 입력해 주세요.');
+    const it = stmt.items[i]; it.text = (it.text ? it.text + '\n' : '') + r.text; saveStmt(); drawStmt();
+    toast('읽은 글자를 넣었습니다. 손글씨는 틀린 곳이 많으니 확인서를 보며 고쳐 주세요.');
   }
 
   // ── 문서 화면 ──────────────────────────────────────────────────
@@ -281,6 +380,9 @@
     const t = e.target, d = t.dataset;
     if (t.closest('.sv2-paper')) { const p = t.closest('.svp'); if (p) readPara(p.dataset.pid !== undefined ? p : t); return; }
     if (d.search !== undefined) return runSearch(t.value);
+    if (d.si !== undefined) { stmt.items[d.si][d.key] = t.value; preview = null; const pv = $('.sv2-preview'); if (pv) pv.innerHTML = ''; return saveStmt(); }
+    if (d.confirm !== undefined) { const b = $('[data-act=summarize]'); if (b) b.disabled = !t.checked; return; }
+    if (d.sum !== undefined) return;
     if (d.scope === 'case') return setCase(d.key, t.type === 'checkbox' ? t.checked : t.value);
     if (d.scope === 'profile') { profile[d.key] = t.value; return persist('profile'); }
     if (d.scope === 'doc') { base(view.id).f = { ...(base(view.id).f || {}), [d.key]: t.value }; persist('docs'); return redraw(); }
@@ -293,7 +395,8 @@
   function saveAttach(fn) { const b = base(view.id); const list = result.doc.attach.map(a => { const old = (b.attach || []).find(o => o.i === a.i && a.i >= 0) || {}; return a.i >= 0 ? { i: a.i, text: a.text !== a.auto ? a.text : '', on: old.on } : { i: -1, text: a.text, on: a.on, forms: a.forms || [] }; }); fn(list); b.attach = list; persist('docs'); }
   async function onChange(e) {
     const t = e.target, d = t.dataset;
-    if (d.case !== undefined) { await flush(); caseId = t.value; api.setSetting('sv_last_case', caseId); await loadStates(); drawNav(); return open(view.kind === 'profile' || view.kind === 'search' ? { kind: 'home' } : view); }
+    if (d.ocr !== undefined) return readImage(t);
+    if (d.case !== undefined) { await flush(); caseId = t.value; stmtCase = null; api.setSetting('sv_last_case', caseId); await loadStates(); drawNav(); return open(view.kind === 'profile' || view.kind === 'search' ? { kind: 'home' } : view); }
     if (d.type) { const c = cur(); const set = new Set(c.types || []); t.checked ? set.add(d.type) : set.delete(d.type); return setCase('types', TYPES.filter(x => set.has(x))); }
     if (d.raw !== undefined) { base(view.id).raw = !t.checked; persist('docs'); return redraw(); }
     if (d.target !== undefined) { base(view.id).target = t.value; persist('docs'); return redraw(); }
@@ -307,10 +410,11 @@
     const o = e.target.closest('[data-open]'); if (o) { await flush(); return open({ kind: 'doc', id: o.dataset.open, find: o.dataset.find }); }
     const v = e.target.closest('[data-view]'); if (v) { await flush(); return open({ kind: v.dataset.view }); }
     const a = e.target.closest('[data-act]'); if (!a) return; const i = Number(a.dataset.i);
+    if (view.kind === 'stmt' && await stmtAct(a.dataset.act, i, a)) return;
     const A = {
       async 'new-case'() { await flush(); const y = String(new Date().getMonth() < 2 ? new Date().getFullYear() - 1 : new Date().getFullYear()); const n = Math.max(0, ...cases.filter(c => c.year === y).map(c => Number(c.seq) || 0)) + 1; const c = { id: 'c' + Date.now(), year: y, seq: String(n), kind: '학교폭력', short: profile.short || C.shortSchool(profile.school), students: [{ role: '피해관련' }, { role: '가해관련' }], refs: {} }; cases.unshift(c); caseId = c.id; states = {}; persist('cases'); api.setSetting('sv_last_case', caseId); drawNav(); open({ kind: 'home' }); },
       async 'dup-case'() { const c = JSON.parse(JSON.stringify(cur())); c.id = 'c' + Date.now(); c.seq = String(Number(c.seq || 0) + 1); c.refs = {}; cases.unshift(c); await flush(); caseId = c.id; states = {}; persist('cases'); drawNav(); drawHome(); },
-      async 'del-case'() { if (!confirm(`“${caseTitle(cur())}” 사안과 이 사안에서 작성한 공문·서식 내용을 모두 삭제합니다. 되돌릴 수 없습니다. 계속할까요?`)) return; const id = caseId; clearTimeout(saveTimer); persist.q = {}; cases = cases.filter(c => c.id !== id); await api.setSetting('sv_docs_' + id, ''); await api.setSetting('sv_cases', JSON.stringify(cases)); caseId = cases[0] ? cases[0].id : NONE; await loadStates(); drawNav(); open({ kind: 'home' }); },
+      async 'del-case'() { if (!confirm(`“${caseTitle(cur())}” 사안과 이 사안에서 작성한 공문·서식 내용을 모두 삭제합니다. 되돌릴 수 없습니다. 계속할까요?`)) return; const id = caseId; clearTimeout(saveTimer); persist.q = {}; cases = cases.filter(c => c.id !== id); await api.setSetting('sv_docs_' + id, ''); await api.setSetting('sv_stmt_' + id, ''); await api.setSetting('sv_cases', JSON.stringify(cases)); caseId = cases[0] ? cases[0].id : NONE; await loadStates(); drawNav(); open({ kind: 'home' }); },
       'add-student'() { (cur().students = cur().students || []).push({ role: '' }); persist('cases'); drawHome(); },
       'del-student'() { if (!confirm('이 학생을 목록에서 뺄까요?')) return; cur().students.splice(i, 1); persist('cases'); drawHome(); },
       'add-member'() { (profile.members = profile.members || []).push({ role: '', name: '' }); persist('profile'); drawProfile(); },

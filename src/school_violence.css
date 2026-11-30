@@ -88,3 +88,24 @@
 .official-doc-page.sv-mode .page-header { display: none; }
 .sv2-paper .svex { background: #eef4fb; }
 .sv2-paper.doc > .svp > span { font-family: 'Malgun Gothic', '맑은 고딕', 'Apple SD Gothic Neo', sans-serif !important; letter-spacing: 0 !important; }
+
+.sv2-stmt { border: 1px solid var(--border-md); border-radius: 8px; padding: 10px; margin-bottom: 10px; }
+.sv2-stmt-head { display: flex; gap: 8px; align-items: center; margin-bottom: 6px; flex-wrap: wrap; }
+.sv2-stmt-head select { padding: 5px 8px; border: 1px solid var(--border-md); border-radius: 6px; background: var(--card); color: var(--text); font-size: 13px; }
+.sv2-stmt-head > button { margin-left: auto; border: 0; background: none; color: var(--text2); font-size: 16px; }
+.sv2-stmt textarea, .sv2-result textarea { width: 100%; padding: 9px 10px; border: 1px solid var(--border-md); border-radius: 6px; font-size: 13.5px; line-height: 1.6; background: var(--card); color: var(--text); font-family: inherit; resize: vertical; }
+.sv2-ocr { cursor: pointer; }
+.sv2-note { font-size: 12.5px; color: var(--text2); margin: 8px 0; line-height: 1.6; }
+.sv2-note.warn { color: var(--warning); font-weight: 600; }
+.sv2-terms { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.sv2-term { background: #fff1a8; color: #37352f; border-radius: 999px; padding: 3px 4px 3px 10px; font-size: 13px; }
+.sv2-term button { border: 0; background: none; color: #6b6b6b; padding: 0 5px; }
+.sv2-terms input { flex: 1; min-width: 180px; padding: 6px 9px; border: 1px solid var(--border-md); border-radius: 6px; background: var(--card); color: var(--text); }
+.sv2-mask { white-space: pre-wrap; font-size: 13px; line-height: 1.7; background: var(--bg2); border: 1px solid var(--border); border-radius: 6px; padding: 12px; max-height: 340px; overflow: auto; }
+.sv2-mask mark { background: #fff1a8; color: #37352f; border-radius: 3px; padding: 0 2px; }
+.sv2-confirm { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; margin: 10px 0; line-height: 1.5; }
+.sv2-sub { font-size: 13.5px; margin: 16px 0 6px; }
+.sv2-tbl { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.sv2-tbl th, .sv2-tbl td { border: 1px solid var(--border-md); padding: 6px 8px; vertical-align: top; text-align: left; line-height: 1.5; }
+.sv2-tbl th { background: var(--bg2); }
+.sv2-ul { padding-left: 18px; font-size: 13px; line-height: 1.7; }

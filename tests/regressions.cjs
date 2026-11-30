@@ -446,6 +446,20 @@ test('school violence case and student data never enters the cloud sync allow-li
   assert(keys.length>=4);for(const key of keys)assert(key.startsWith('sv_'),key);
 });
 
+test('statement summaries hide every related student name before anything leaves the PC', () => {
+  const M=require('../src/sv/mask');
+  const students=[{role:'피해관련',name:'김민수'},{role:'가해관련',name:'이서준'},{role:'가해관련',name:'박지'},{role:'목격',name:'최하은'}];
+  const terms=M.buildTerms({students,schools:['행복중학교'],extra:['짱구']});
+  const r=M.mask('민수야, 민 수, 이 서 준, 박지, 하은이, 짱구, 행복중 2학년 3반 7번, 010-1234-5678, 20307, 10000원',terms);
+  for(const word of ['민수','민 수','서준','이 서 준','박지','하은','짱구','행복중','010','20307'])assert(!r.text.includes(word),word);
+  assert(r.text.includes('10000원'));
+  assert.deepEqual(M.leftovers(r.text,terms),[]);
+  assert.deepEqual(M.leftovers('김민수가 그랬다',terms),['김민수','민수']);
+  assert.equal(M.unmask('[가해관련1]이 [피해관련A]를 밀었고 목격학생1이 봄',students),'이서준이 김민수를 밀었고 최하은이 봄');
+  const main=read('main.js');
+  assert(/if \(cloud && left\.length\) return \{ error/.test(main),'클라우드 전송 전 남은 이름 검사');
+});
+
 test('school violence deadlines follow the guidebook counting rules', () => {
   const core=require('../src/sv/core');
   const d=core.deadlines({receivedDate:'2026-03-04',receivedTime:'14:30'});
