@@ -57,6 +57,25 @@ app.whenReady().then(async()=>{
  })()`);
  assert.equal(settings.onboarding_complete,'1');assert.equal(JSON.parse(settings.school_profile).counts['1'],6);
  assert.equal(students.length,1);assert.equal(students[0].class_group,'3학년 2반');
+ await win.webContents.executeJavaScript(fs.readFileSync(path.join(root,'src/record_rules.js'),'utf8')+';void 0');
+ await win.webContents.executeJavaScript(fs.readFileSync(path.join(root,'src/pages/record_check.js'),'utf8')+';void 0');
+ settings.school_name='한빛고등학교';
+ await win.webContents.executeJavaScript(`(async()=>{
+ await __pages.record_check.render(document.getElementById('page-content'));await __pages.record_check.init();
+ const ta=document.getElementById('rc-text');ta.value='한빛고 과학경진대회에서 금상을 수상함.';ta.dispatchEvent(new Event('input'));
+ if(!document.getElementById('rc-backdrop').querySelector('mark'))throw Error('record check highlight missing');
+ if(!document.getElementById('rc-sum').textContent.includes('기재 불가'))throw Error('record check summary missing');
+ document.querySelector('.tab-btn[data-tab="bulk"]').click();
+ const bulk=document.getElementById('rc-bulk');bulk.value='수업에 성실히 참여함.\\n\\nTOEIC 점수를 언급함.';bulk.dispatchEvent(new Event('input'));
+ await new Promise(r=>setTimeout(r,250));
+ if(document.querySelectorAll('.rc-row').length!==2)throw Error('record bulk rows');
+ document.querySelectorAll('.rc-row')[1].click();
+ const edit=document.getElementById('rc-text');if(!edit.value.includes('TOEIC'))throw Error('row did not open');
+ edit.value='영어 발표를 주도함.';edit.dispatchEvent(new Event('input'));
+ document.getElementById('rc-back').click();
+ if(!document.getElementById('rc-bulk').value.includes('영어 발표를 주도함.'))throw Error('edit not written back');
+ if(document.getElementById('rc-bulk').value.includes('TOEIC'))throw Error('old text left in bulk');
+ })()`);
  console.log('Electron smoke passed: isolated bridge, contacts form, memo autosave, timetable navigation save');
  win.destroy();app.quit();
 }).catch(error=>{console.error(error);if(win)win.destroy();app.exit(1);});

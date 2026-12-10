@@ -599,3 +599,44 @@ test('final cloud guard masks names in any request and restores them in the answ
   assert.match(body, /if \(guard\.error\) return/);
   assert.doesNotMatch(read('src/pages/ai_analysis.js'), /s\.number\}번/);
 });
+
+test('record checker counts NEIS bytes and flags 2026 기재요령 prohibitions', () => {
+  const R = require(path.join(root, 'src/record_rules.js'));
+  assert.equal(R.neisBytes('가a 1\r\n나'), 3 + 1 + 1 + 1 + 1 + 3);
+  const long = R.check('가'.repeat(501), { area: 'subject' });
+  assert.equal(long.length.maxBytes, 1500);
+  assert.equal(long.length.over, true);
+  assert.equal(R.check('가'.repeat(500), { area: 'subject' }).length.over, false);
+
+  const labels = text => R.check(text, { area: 'subject', schoolName: '한빛고등학교', extraTerms: ['한빛제'] }).issues.map(i => i.rule);
+  const cases = {
+    language_test: 'TOEIC 점수를 바탕으로 발표함.',
+    contest: '교내 과학경진대회에서 금상을 수상함.',
+    certification: '컴퓨터활용능력 자격증을 취득함.',
+    mock_exam: '모의고사 성적이 향상됨.',
+    paper: '학술지에 투고함.',
+    publishing: '자신의 책을 출간함.',
+    ip: '아이디어로 특허를 출원함.',
+    scholarship: '장학생으로 선발됨.',
+    university: '연세대학교 탐방에 참여함.',
+    school_identity: '한빛고 축제인 한빛제에서 부스를 운영함.',
+    after_school: '방과후학교 수업에서 심화 학습함.',
+    mooc: 'K-MOOC 강좌를 수강함.',
+    lecturer: '교수님 김철수의 특강을 듣고 정리함.',
+    parents: '아버지가 의사여서 의학에 관심을 가짐.'
+  };
+  for (const [rule, text] of Object.entries(cases)) assert(labels(text).includes(rule), `${rule}: ${text} -> ${labels(text)}`);
+
+  for (const ok of ['학교 체육대회에서 학급을 이끌며 협력함.', '연구 대상을 정하고 자료를 분석함.', '건강체력평가(PAPS) 1등급을 받음.', '학교 도서관 자료로 탐구함.', '경기도교육청 주관 진로 캠프에 참여함.', '희망 대학교의 학과 정보를 조사함.']) {
+    const hits = R.check(ok, { area: 'subject' }).issues.filter(i => i.severity !== 'info');
+    assert.deepEqual(hits.map(i => i.rule + ':' + i.match), [], ok);
+  }
+  assert(R.check('영재학급에서 활동함.', { area: 'behavior' }).issues.some(i => i.rule === 'gifted_in_behavior'));
+  assert(!R.check('영재학급에서 활동함.', { area: 'subject' }).issues.some(i => i.rule === 'gifted_in_behavior'));
+});
+
+test('record checker page is registered and loads its rules before pages', () => {
+  assert.match(index, /<script src="record_rules\.js"><\/script>/);
+  assert.match(index, /key: "record_check", label: "생기부 점검"/);
+  assert.match(read('src/pages/record_check.js'), /window\.registerPage\('record_check'/);
+});

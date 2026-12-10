@@ -14,6 +14,7 @@
 <script src="firebase/config.js"></script>
 <script src="app_manual.js"></script>
 <script src="official_document_rules.js"></script>
+<script src="record_rules.js"></script>
 <link rel="stylesheet" href="school_violence.css">
 <script src="sv/core.js"></script>
 <script src="sv/mask.js"></script>
@@ -198,7 +199,7 @@
   var _usagePageStartTime = null;
   var _usageCurrentPage = null;
   var USAGE_TRACK_PAGES = ['students','attendance','daily_memo','timetable','counseling',
-    'observations','lessons','assessments','submissions','statistics','ai_analysis',
+    'observations','lessons','assessments','submissions','statistics','ai_analysis','record_check',
     'todos','official_document','lesson_materials','school_calendar','meal'];
 
   function _usageSaveEntry(page, durationSec) {
@@ -667,6 +668,7 @@
     { key: "submissions", label: "제출물 관리" },
     { key: "statistics", label: "통계와 출력" },
     { key: "ai_analysis", label: "AI 분석" },
+    { key: "record_check", label: "생기부 점검" },
     { key: "meal", label: "급식 메뉴" },
     { key: "school_calendar", label: "학사 일정" },
     { key: "calculator", label: "계산기" },
@@ -681,7 +683,7 @@
 
   var DEFAULT_MENU_GROUPS = [
     { key: "class",   label: "학급",     items: ["students", "contacts", "attendance", "daily_memo", "timetable", "seating"] },
-    { key: "records", label: "기록·평가", items: ["counseling", "observations", "lessons", "ai_analysis", "assessments", "submissions", "statistics"] },
+    { key: "records", label: "기록·평가", items: ["counseling", "observations", "lessons", "ai_analysis", "record_check", "assessments", "submissions", "statistics"] },
     { key: "work",    label: "업무·문서", items: ["official_document", "hwp_formatter", "meal", "school_calendar", "calculator", "lesson_materials", "todos", "sticky_notes"] },
     { key: "settings", label: "설정",    items: ["settings"] }
   ];
@@ -749,6 +751,7 @@
         submissions: "제출물 과제 제출 확인",
         statistics: "통계 출력 인쇄 보고서",
         ai_analysis: "AI 분석 인공지능 추출",
+        record_check: "생기부 생활기록부 학생부 세특 세부능력 특기사항 창체 행특 종합의견 기재요령 글자수 바이트 점검 금지어",
         meal: "급식 식단 메뉴 밥",
         school_calendar: "캘린더 일정 행사 학사일정",
         calculator: "계산기 계산 점수",
@@ -896,7 +899,9 @@
 
       getMenuPageOptions().forEach(function (item) {
         if (!used[item.key]) {
-          var toolsGroup = next[next.length - 1];
+          var home = DEFAULT_MENU_GROUPS.find(function (g) { return g.items.indexOf(item.key) >= 0; });
+          var homeGroup = home && next.find(function (g) { return g.key === home.key; });
+          var toolsGroup = homeGroup || next[next.length - 1];
           if (toolsGroup) {
             toolsGroup.items.push(item.key);
           }
