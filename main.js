@@ -8,6 +8,7 @@ const https = require('https');
 const net = require('net');
 const crypto = require('crypto');
 const { autoUpdater } = require('electron-updater');
+const aiPrivacy = require('./src/ai_privacy');
 const neisApi = require('./src/neis-api.js');
 const comciganApi = require('./src/comcigan-api.js');
 const { resolveGoogleOAuthConfig } = require('./src/google_oauth_config.js');
@@ -255,54 +256,44 @@ function anonymizeSensitiveText(text) {
   return value;
 }
 
+// 클라우드로 보낼 때 가릴 학생 명단(현재 학생 + 취업 데이터의 학생·졸업생 이름·학번).
+function loadAiRoster() {
+  let students = [];
+  let careers = [];
+  try { students = db.getStudents() || []; } catch { students = []; }
+  try { careers = db.getCareerRecords() || []; } catch { careers = []; }
+  return aiPrivacy.buildRoster({ students, careers });
+}
+
 // 학생 식별정보를 클라우드로 보내기 전에 가짜 토큰으로 바꾸기 위한 매핑 생성.
 // 매핑(누가 학생A인지)은 이 프로세스 메모리에만 존재하고 외부로 나가지 않는다.
-function pseudonymLabel(index) {
-  let n = index;
-  let suffix = '';
-  do {
-    suffix = String.fromCharCode(65 + (n % 26)) + suffix;
-    n = Math.floor(n / 26) - 1;
-  } while (n >= 0);
-  return `학생${suffix}`;
-}
-
 function buildStudentPseudonymMap() {
-  let students = [];
-  try { students = db.getStudents() || []; } catch { students = []; }
-  const forward = []; // {from(실제 식별정보), to(가명)} — 길이 긴 것부터 치환
-  const reverse = []; // {from(가명), to(실제 이름)} — 응답 복원용
-  students.forEach((stu, i) => {
-    const pseudo = pseudonymLabel(i);
-    const name = String(stu && stu.name || '').trim();
-    if (name.length >= 2) {
-      forward.push({ from: name, to: pseudo });
-      reverse.push({ from: pseudo, to: name });
-    }
-    const phone = String(stu && stu.phone || '').trim();
-    if (phone.length >= 7) forward.push({ from: phone, to: `${pseudo}-연락처` });
-    const parentPhone = String(stu && stu.parent_phone || '').trim();
-    if (parentPhone.length >= 7) forward.push({ from: parentPhone, to: `${pseudo}-보호자연락처` });
-    const address = String(stu && stu.address || '').trim();
-    if (address.length >= 4) forward.push({ from: address, to: `${pseudo}-주소` });
-    const birth = String(stu && stu.birth_date || '').trim();
-    if (birth.length >= 6) forward.push({ from: birth, to: `${pseudo}-생년월일` });
-  });
-  // 부분 겹침("김민"이 "김민준"보다 먼저 치환되는 일) 방지를 위해 긴 것부터
-  forward.sort((a, b) => b.from.length - a.from.length);
-  return { forward, reverse };
+  const roster = loadAiRoster();
+  return { roster, reverse: roster.people.map(p => ({ from: p.pseudo, to: p.name })) };
 }
 
-// 클라우드 전송 전: 실제 식별정보 → 가명 토큰. 매핑에 없는 잔여 PII는 정규식 안전망으로 추가 제거.
+// 클라우드 전송 전: 성명·부르는 이름·연락처·학번·반번호 → 가명/표시. 명단에 없는 잔여 PII는 정규식 안전망으로 추가 제거.
 function pseudonymizeForCloud(text, map) {
-  let value = String(text || '');
-  if (map && Array.isArray(map.forward)) {
-    map.forward.forEach(({ from, to }) => {
-      if (!from) return;
-      value = value.split(from).join(to);
-    });
+  const roster = (map && map.roster) || loadAiRoster();
+  return anonymizeSensitiveText(aiPrivacy.maskStudentText(text, roster));
+}
+
+// 모든 클라우드 AI 호출의 마지막 관문: 학생 성명·학번·반번호를 가리고, 그래도 남아 있으면 보내지 않는다.
+// 이미지·PDF 첨부 안의 글자는 여기서 볼 수 없다.
+function guardCloudPayload(text, options) {
+  const roster = loadAiRoster();
+  const pairs = roster.people.map((p, i) => ({ code: `[이름${i + 1}]`, name: p.name }));
+  const codeOf = p => pairs[roster.people.indexOf(p)].code;
+  const mask = v => (typeof v === 'string' && v ? aiPrivacy.maskForAnyCloud(v, roster, codeOf) : v);
+  const safeText = mask(text);
+  const safeOptions = { ...options, system: mask(options.system), userPrompt: mask(options.userPrompt) };
+  const left = [safeText, safeOptions.system, safeOptions.userPrompt]
+    .flatMap(v => (typeof v === 'string' ? aiPrivacy.findLeftovers(v, roster) : []));
+  if (left.length) {
+    return { error: `학생 이름·학번으로 보이는 내용이 남아 있어 클라우드 AI로 보내지 않았습니다: ${[...new Set(left)].slice(0, 5).join(', ')}` };
   }
-  return anonymizeSensitiveText(value);
+  const restorePairs = pairs.flatMap(({ code, name }) => [{ from: code, to: name }, { from: code.slice(1, -1), to: name }]);
+  return { text: safeText, options: safeOptions, restorePairs };
 }
 
 // 응답 복원: 가명 토큰 → 실제 이름. "학생AA"가 "학생A"보다 먼저 복원되도록 긴 것부터.
@@ -2491,10 +2482,15 @@ async function runAiProvider(provider, apiKey, model, text, options = {}) {
   if (!apiKey || !/^[\x21-\x7e]+$/.test(apiKey)) {
     return { error: 'AI 설정에 저장된 API 키가 올바르지 않습니다. AI 설정 패널을 열어 키 입력칸을 지우고, 발급받은 사이트에서 키를 다시 복사해 붙여넣어 주세요.' };
   }
-  if (provider === 'gemini') return runGemini(apiKey, model, text, options);
-  if (provider === 'groq') return runGroq(apiKey, model, text, options);
-  if (provider === 'openrouter') return runOpenRouter(apiKey, model, text, options);
-  return runClaude(apiKey, model, text, options);
+  const guard = guardCloudPayload(text, options);
+  if (guard.error) return { error: guard.error };
+  const call = provider === 'gemini' ? runGemini
+    : provider === 'groq' ? runGroq
+    : provider === 'openrouter' ? runOpenRouter
+    : runClaude;
+  const result = await call(apiKey, model, guard.text, guard.options);
+  if (result && typeof result.result === 'string') result.result = aiPrivacy.restore(result.result, guard.restorePairs);
+  return result;
 }
 
 async function parseClassTimetableExcel(buffer) {

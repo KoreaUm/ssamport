@@ -134,7 +134,7 @@ async function openPicker(){
 
 async function analyze(s,as,co,ob,picked){
   const parts=[];
-  if(picked.basic)parts.push(`학생: ${s.name} (${s.number}번)`);
+  if(picked.basic)parts.push(`학생: ${s.name}`);
   if(picked.att)parts.push(`결석: ${as?as.absent:0}회, 지각: ${as?as.late:0}회`);
   if(picked.co.length){
     parts.push(`상담 ${picked.co.length}건:\n`+picked.co.map(i=>`- ${co[i].date}: ${String(co[i].content||'').slice(0,200)}`).join('\n'));

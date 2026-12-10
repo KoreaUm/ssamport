@@ -557,3 +557,45 @@ test('lesson material defaults use school profile while keeping user selections'
   state.subject=['미술'];state.grade=['2학년'];await ctx.applyProfileDefaults();
   assert.equal(state.subject[0],'미술');assert.equal(state.grade[0],'2학년');
 });
+
+test('cloud AI never receives student names, student numbers or class-number pairs', () => {
+  const privacy = require(path.join(root, 'src/ai_privacy.js'));
+  const roster = privacy.buildRoster({
+    students: [{ number: 5, name: '김민준', phone: '010-1234-5678' }, { number: 6, name: '박서연' }],
+    careers: [{ name: '이도윤', schoolNumber: '30105' }]
+  });
+  const samples = [
+    '학생: 김민준 (5번)',
+    '3학년 1반 5번 학생이 발표함',
+    '1반 5번 학생',
+    '학번 305 학생',
+    '민준 발표 우수',
+    '민준이와 서연이가 토론함',
+    '김 민 준 학생 상담',
+    '30105 이도윤 취업 확정',
+    '3-1-5번 학생 지각',
+    '연락처 010-1234-5678'
+  ];
+  for (const s of samples) {
+    const out = privacy.maskStudentText(s, roster);
+    for (const bad of ['김민준', '민준', '서연', '이도윤', '30105', '305', '5번', '1반', '010-1234-5678']) {
+      assert(!out.replace(/\s/g, '').includes(bad.replace(/\s/g, '')), `"${s}" -> "${out}" still contains ${bad}`);
+    }
+    assert.deepEqual(privacy.findLeftovers(out, roster), [], `${s} -> ${out}`);
+  }
+  assert.equal(privacy.maskStudentText('민준이는 발표를 잘함', roster), '학생A이는 발표를 잘함');
+});
+
+test('final cloud guard masks names in any request and restores them in the answer', () => {
+  const privacy = require(path.join(root, 'src/ai_privacy.js'));
+  const roster = privacy.buildRoster({ students: [{ name: '김민준' }] });
+  const masked = privacy.maskForAnyCloud('내일 김민준 학부모 상담, 2학년 3반 14번, 예산 2026년 13,500원', roster, () => '[이름1]');
+  assert.equal(masked, '내일 [이름1] 학부모 상담, [학년반번호], 예산 2026년 13,500원');
+  assert.deepEqual(privacy.findLeftovers(masked, roster), []);
+  assert.equal(privacy.restore('[이름1] 상담 준비', [{ from: '[이름1]', to: '김민준' }]), '김민준 상담 준비');
+  const main = read('main.js');
+  const body = section(main, 'async function runAiProvider(', '\n}\n');
+  assert.match(body, /guardCloudPayload\(text, options\)/);
+  assert.match(body, /if \(guard\.error\) return/);
+  assert.doesNotMatch(read('src/pages/ai_analysis.js'), /s\.number\}번/);
+});
