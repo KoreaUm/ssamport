@@ -36,6 +36,12 @@ function init(){
   document.addEventListener('keydown',kh);
 }
 function kh(e){
+  // 계산기 화면이 아닐 때, 입력칸에 글을 쓰는 중일 때, 대화상자가 열려 있을 때는 키를 가로채지 않는다.
+  if(!document.getElementById('calc-result'))return;
+  if(e.ctrlKey||e.metaKey||e.altKey||e.isComposing)return;
+  const t=e.target, tag=String(t?.tagName||'').toLowerCase();
+  if(tag==='input'||tag==='textarea'||tag==='select'||t?.isContentEditable)return;
+  if(document.querySelector('.modal-overlay'))return;
   if('0123456789.'.includes(e.key))window.__cIn(e.key);
   else if(e.key==='+'||e.key==='-')window.__cIn(e.key);
   else if(e.key==='*')window.__cIn('×');

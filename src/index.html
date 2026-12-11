@@ -3260,26 +3260,193 @@
     }, actualDuration);
   };
 
+  // ── 공통 대화상자 ──
+  // - 바깥(어두운 부분)을 눌러도 닫히지 않는다. 쓰던 내용이 실수로 날아가지 않게 하려는 것.
+  //   대신 대화상자를 살짝 흔들어 "아직 열려 있다"는 것을 알려 준다.
+  // - 제목 줄을 잡고 끌어서 옮길 수 있다. 제목 줄을 두 번 누르면 가운데로 돌아온다.
+  // - Esc 키로 맨 위 대화상자를 닫는다.
+  // - 대화상자 안에서 다시 대화상자를 열어도 순서대로 닫힌다.
+  var modalStack = [];
+
+  function topModalEntry() {
+    return modalStack.length ? modalStack[modalStack.length - 1] : null;
+  }
+
+  function makeModalDraggable(modal) {
+    var handle = modal.querySelector(".modal-header") || modal.querySelector(".modal-title, h1, h2, h3");
+    if (!handle) return;
+    handle.classList.add("modal-drag-handle");
+    var offsetX = 0;
+    var offsetY = 0;
+
+    function apply() {
+      modal.style.left = offsetX + "px";
+      modal.style.top = offsetY + "px";
+    }
+
+    handle.addEventListener("pointerdown", function (event) {
+      if (event.button !== 0) return;
+      // 제목 줄 안의 닫기 단추나 입력칸은 그대로 눌리게 둔다.
+      if (event.target.closest("button, a, input, select, textarea, label, [contenteditable]")) return;
+      event.preventDefault();
+      var startX = event.clientX - offsetX;
+      var startY = event.clientY - offsetY;
+      var baseRect = modal.getBoundingClientRect();
+      var baseLeft = baseRect.left - offsetX;
+      var baseTop = baseRect.top - offsetY;
+      var handleHeight = handle.getBoundingClientRect().height || 40;
+      modal.classList.add("dragging");
+      try { handle.setPointerCapture(event.pointerId); } catch (e) {}
+
+      function onMove(moveEvent) {
+        var nextX = moveEvent.clientX - startX;
+        var nextY = moveEvent.clientY - startY;
+        // 제목 줄이 항상 화면 안에 남도록 막아 둔다 (그래야 다시 잡을 수 있다).
+        var minX = -baseLeft - baseRect.width + 80;
+        var maxX = window.innerWidth - baseLeft - 80;
+        var minY = -baseTop;
+        var maxY = window.innerHeight - baseTop - handleHeight;
+        offsetX = Math.min(maxX, Math.max(minX, nextX));
+        offsetY = Math.min(maxY, Math.max(minY, nextY));
+        apply();
+      }
+      function onUp() {
+        modal.classList.remove("dragging");
+        handle.removeEventListener("pointermove", onMove);
+        handle.removeEventListener("pointerup", onUp);
+        handle.removeEventListener("pointercancel", onUp);
+      }
+      handle.addEventListener("pointermove", onMove);
+      handle.addEventListener("pointerup", onUp);
+      handle.addEventListener("pointercancel", onUp);
+    });
+
+    handle.addEventListener("dblclick", function (event) {
+      if (event.target.closest("button, a, input, select, textarea")) return;
+      offsetX = 0;
+      offsetY = 0;
+      apply();
+    });
+  }
+
+  function nudgeModal(modal) {
+    modal.classList.remove("modal-nudge");
+    void modal.offsetWidth; // 애니메이션을 처음부터 다시 돌리기 위함
+    modal.classList.add("modal-nudge");
+  }
+
   window.showModal = function (html, onClose) {
+    var previousFocus = document.activeElement;
     var overlay = document.createElement("div");
     overlay.className = "modal-overlay";
-    overlay.innerHTML = '<div class="modal">' + html + "</div>";
-    overlay.addEventListener("click", function (event) {
-      if (event.target === overlay) closeModal();
+    overlay.innerHTML = '<div class="modal" role="dialog" aria-modal="true">' + html + "</div>";
+    var modal = overlay.firstChild;
+    var title = modal.querySelector(".modal-title");
+    if (title) {
+      if (!title.id) title.id = "modal-title-" + Date.now() + "-" + modalStack.length;
+      modal.setAttribute("aria-labelledby", title.id);
+    }
+
+    // 바깥을 눌렀을 때: 닫지 않고 흔들어 알려 준다.
+    // (대화상자 안에서 글자를 끌어 선택하다 바깥에서 손을 떼는 경우도 닫히지 않는다.)
+    overlay.addEventListener("mousedown", function (event) {
+      if (event.target === overlay) {
+        event.preventDefault();
+        nudgeModal(modal);
+      }
+    });
+    modal.addEventListener("animationend", function (event) {
+      if (event.animationName === "modal-nudge") modal.classList.remove("modal-nudge");
     });
     document.body.appendChild(overlay);
 
+    var closed = false;
+    var entry = null;
     var close = function () {
+      if (closed) return;
+      closed = true;
       overlay.remove();
+      var index = modalStack.indexOf(entry);
+      if (index >= 0) modalStack.splice(index, 1);
+      var top = topModalEntry();
+      window.__closeModal = top ? top.close : null;
+      // 대화상자를 열기 전에 누르던 곳으로 초점을 돌려준다.
+      if (previousFocus && document.contains(previousFocus) && typeof previousFocus.focus === "function") {
+        try { previousFocus.focus({ preventScroll: true }); } catch (e) {}
+      }
       if (onClose) onClose();
     };
+    entry = { overlay: overlay, modal: modal, close: close };
+    modalStack.push(entry);
 
     window.__closeModal = close;
     overlay.querySelectorAll("[data-close]").forEach(function (button) {
       button.addEventListener("click", close);
     });
+    makeModalDraggable(modal);
+
+    // 각 화면이 따로 초점을 주지 않았다면 첫 입력칸에 초점을 준다.
+    setTimeout(function () {
+      if (closed || modal.contains(document.activeElement)) return;
+      var first = modal.querySelector(
+        "input:not([type=hidden]):not([disabled]):not([readonly]), textarea:not([disabled]):not([readonly]), select:not([disabled])"
+      );
+      if (first) {
+        try { first.focus({ preventScroll: true }); } catch (e) {}
+      } else {
+        modal.setAttribute("tabindex", "-1");
+        try { modal.focus({ preventScroll: true }); } catch (e) {}
+      }
+    }, 30);
     return { close: close, el: overlay };
   };
+
+  // Esc: 맨 위 대화상자를 닫는다. (한글 입력 중 Esc, 열린 선택 목록 닫기는 건드리지 않는다)
+  document.addEventListener("keydown", function (event) {
+    if (event.key !== "Escape" || event.isComposing || event.defaultPrevented) return;
+    var top = topModalEntry();
+    if (!top) return;
+    event.preventDefault();
+    event.stopPropagation();
+    top.close();
+  }, true);
+
+  // Ctrl+A(맥은 Cmd+A): 프로그램 전체가 아니라 지금 보고 있는 부분만 선택한다.
+  // - 입력칸 안이면 그 입력칸의 글자만 (기본 동작 그대로)
+  // - 대화상자가 열려 있으면 그 대화상자 안만
+  // - 그 밖에는 가운데 본문 화면만 (메뉴·상단 막대는 빼고)
+  function isEditableTarget(el) {
+    if (!el || el === document.body) return false;
+    if (el.isContentEditable) return true;
+    var tag = el.tagName;
+    if (tag === "TEXTAREA" || tag === "SELECT") return true;
+    if (tag !== "INPUT") return false;
+    var type = (el.getAttribute("type") || "text").toLowerCase();
+    return ["button", "submit", "reset", "checkbox", "radio", "range", "color", "file", "image"].indexOf(type) < 0;
+  }
+
+  document.addEventListener("keydown", function (event) {
+    if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
+    if ((event.key || "").toLowerCase() !== "a" && event.code !== "KeyA") return;
+    var active = document.activeElement;
+    if (isEditableTarget(active)) return;
+    var scope = null;
+    var top = topModalEntry();
+    if (top) {
+      scope = top.modal;
+    } else if (active && active.closest) {
+      scope = active.closest(".hwp-modal-box, .ai-chat-panel, .help-drawer, #page-content");
+    }
+    if (!scope) scope = document.getElementById("page-content");
+    if (!scope) return;
+    event.preventDefault();
+    var selection = window.getSelection();
+    if (!selection) return;
+    selection.removeAllRanges();
+    var range = document.createRange();
+    range.selectNodeContents(scope);
+    selection.addRange(range);
+  }, true);
 
   // ── 모든 화면에서 쓰는 AI 채팅 (오류 제보 버튼과 같은 방식의 떠 있는 버튼) ──
   var AI_CHAT_STORAGE_KEY = 'ai_chat_messages_v1';

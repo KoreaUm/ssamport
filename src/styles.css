@@ -794,6 +794,24 @@ tbody tr:hover { background: var(--hover); }
   from { opacity: 0; transform: scale(.95) translateY(10px); }
   to   { opacity: 1; transform: scale(1) translateY(0); }
 }
+/* 제목 줄을 잡고 끌어 옮긴다 (left/top은 script에서 넣는다) */
+.modal-overlay > .modal { position: relative; }
+.modal-drag-handle { cursor: move; user-select: none; -webkit-user-select: none; touch-action: none; }
+.modal-drag-handle button, .modal-drag-handle input, .modal-drag-handle select { cursor: pointer; }
+.modal.dragging { transition: none; box-shadow: 0 40px 90px -12px rgba(20,22,28,.45); }
+.modal.dragging, .modal.dragging * { user-select: none; -webkit-user-select: none; }
+.modal:focus { outline: none; }
+/* 바깥을 눌렀을 때: 닫지 않고 살짝 흔들어 "아직 열려 있음"을 알린다 */
+.modal.modal-nudge { animation: modal-nudge .32s ease; }
+@keyframes modal-nudge {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-6px); }
+  40% { transform: translateX(6px); }
+  60% { transform: translateX(-4px); }
+  80% { transform: translateX(3px); }
+}
+/* 단추·메뉴 글자는 끌거나 Ctrl+A를 눌러도 선택되지 않게 한다 */
+button, .btn, .rail-btn, .tab-btn, .tab-link, .seg, .modal-close, #page-tabs, #titlebar-btns, label { -webkit-user-select: none; user-select: none; }
 .auth-locked #app-layout {
   filter: blur(3px);
   pointer-events: none;
