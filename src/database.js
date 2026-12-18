@@ -40,8 +40,28 @@ class AppDatabase {
     fs.mkdirSync(path.dirname(this.dbPath), { recursive: true });
     this.db = new Database(this.dbPath);
     this.db.pragma('journal_mode = WAL');
+    // WAL에서는 NORMAL로도 파일이 깨지지 않으며, 저장할 때마다 디스크 동기화를 기다리지 않아 훨씬 빠르다.
+    this.db.pragma('synchronous = NORMAL');
     this.db.pragma('foreign_keys = ON');
+    AppDatabase.cacheStatements(this.db);
     this._init();
+  }
+
+  // 같은 SQL을 부를 때마다 다시 해석하지 않도록 준비된 문장을 재사용한다.
+  // (설정 읽기·쓰기처럼 자주 불리는 쿼리가 많아 체감 속도에 영향이 크다.)
+  static cacheStatements(connection) {
+    const prepare = connection.prepare.bind(connection);
+    const cache = new Map();
+    connection.prepare = (sql) => {
+      let statement = cache.get(sql);
+      if (!statement) {
+        statement = prepare(sql);
+        if (cache.size >= 500) cache.clear();
+        cache.set(sql, statement);
+      }
+      return statement;
+    };
+    return connection;
   }
 
   static snapshotFile(source, destination) {
@@ -284,6 +304,27 @@ class AppDatabase {
       CREATE INDEX IF NOT EXISTS idx_daily_memo_date     ON daily_memo(date);
       CREATE INDEX IF NOT EXISTS idx_grade_scores_column ON grade_scores(column_id);
     `);
+    // 학생이 낸 보고서(과제·수행평가 산출물). 원본 파일은 두지 않고 뽑아낸 글만 저장한다.
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS student_reports (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        student_id INTEGER NOT NULL,
+        subject TEXT DEFAULT '',
+        title TEXT DEFAULT '',
+        date TEXT DEFAULT '',
+        source_type TEXT DEFAULT 'text',
+        file_name TEXT DEFAULT '',
+        content TEXT DEFAULT '',
+        teacher_note TEXT DEFAULT '',
+        created_at TEXT DEFAULT (datetime('now')),
+        updated_at TEXT DEFAULT (datetime('now')),
+        FOREIGN KEY(student_id) REFERENCES students(id) ON DELETE CASCADE
+      );
+      CREATE INDEX IF NOT EXISTS idx_student_reports_student ON student_reports(student_id);
+    `);
+    // 클라우드 AI로 보낼 때 쓰는 보고서 요지(PC 안 로컬 AI가 만든 것). 본문이 바뀌면 summary_hash가 달라져 다시 만든다.
+    try { this.db.exec("ALTER TABLE student_reports ADD COLUMN summary TEXT DEFAULT ''"); } catch (_) {}
+    try { this.db.exec("ALTER TABLE student_reports ADD COLUMN summary_hash TEXT DEFAULT ''"); } catch (_) {}
     this._ensureTodoCalendarColumn();
     this._ensureCounselingColumns();
     this._ensureClassGroupColumns();
@@ -738,6 +779,44 @@ class AppDatabase {
     }
     query += ' ORDER BY o.date DESC';
     return this.db.prepare(query).all(...params);
+  }
+
+  getReports(filter = {}) {
+    let query = 'SELECT r.*, s.name, s.number, s.class_group FROM student_reports r JOIN students s ON r.student_id=s.id WHERE 1=1';
+    const params = [];
+    if (filter.student_id) { query += ' AND r.student_id=?'; params.push(filter.student_id); }
+    if (filter.subject) { query += ' AND r.subject=?'; params.push(filter.subject); }
+    query += ' ORDER BY r.date DESC, r.id DESC';
+    return this.db.prepare(query).all(...params);
+  }
+
+  getReport(id) {
+    return this.db.prepare('SELECT * FROM student_reports WHERE id=?').get(id) || null;
+  }
+
+  setReportSummary(id, summary, hash) {
+    this.db.prepare('UPDATE student_reports SET summary=?, summary_hash=? WHERE id=?').run(String(summary || ''), String(hash || ''), id);
+    return true;
+  }
+
+  addReport(data) {
+    if (!data || !data.student_id) throw new Error('학생을 골라 주세요.');
+    const result = this.db.prepare(
+      'INSERT INTO student_reports(student_id,subject,title,date,source_type,file_name,content,teacher_note) VALUES(?,?,?,?,?,?,?,?)'
+    ).run(data.student_id, data.subject || '', data.title || '', data.date || '', data.source_type || 'text', data.file_name || '', String(data.content || '').slice(0, 200000), data.teacher_note || '');
+    return result.lastInsertRowid;
+  }
+
+  updateReport(id, data) {
+    this.db.prepare(
+      "UPDATE student_reports SET student_id=?,subject=?,title=?,date=?,content=?,teacher_note=?,updated_at=datetime('now') WHERE id=?"
+    ).run(data.student_id, data.subject || '', data.title || '', data.date || '', String(data.content || '').slice(0, 200000), data.teacher_note || '', id);
+    return true;
+  }
+
+  deleteReport(id) {
+    this.db.prepare('DELETE FROM student_reports WHERE id=?').run(id);
+    return true;
   }
 
   addObservation(data) {

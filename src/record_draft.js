@@ -1,0 +1,167 @@
+// 생기부 문장 만들기: AI에 줄 지시문을 만들고, AI 답(JSON)을 문장·근거로 풀어낸다.
+// 메인 프로세스에서 쓴다. 학생 이름은 이 모듈에 들어오기 전에 가려져 있어야 한다.
+'use strict';
+
+const { neisBytes, charCount } = require('./record_rules');
+
+// 교사가 고른 분량(NEIS 바이트)을 지켜야 할 범위로. NEIS는 한글 3Byte, 띄어쓰기·영문·숫자·문장부호 1Byte로 센다.
+// AI는 바이트를 셀 수 없으므로 대략의 글자수(한글 글에서 1자 ≈ 2.5~2.7Byte)도 함께 알려 주고, 맞았는지는 바이트로 잰다.
+function lengthRange(targetBytes, maxChars) {
+  const maxBytes = Math.max(150, Number(maxChars) || 500) * 3;
+  const target = Math.min(maxBytes, Math.max(240, Number(targetBytes) || maxBytes));
+  const min = Math.round(target * 0.9), max = Math.min(maxBytes, Math.round(target * 1.1));
+  return { target, min, max, maxBytes, chars: { min: Math.round(min / 2.55), max: Math.round(max / 2.65) } };
+}
+function measure(text) { return { chars: charCount(text), bytes: neisBytes(text) }; }
+function fits(text, range) {
+  const b = neisBytes(text);
+  return b >= range.min && b <= range.max;
+}
+// 범위에서 몇 바이트 벗어났는지(0이면 범위 안).
+function lengthGap(text, range) {
+  const b = neisBytes(text);
+  return b > range.max ? b - range.max : b < range.min ? range.min - b : 0;
+}
+// 분량이 모자랄 때 다시 보낼 요청. AI는 글자수를 잘 못 세므로, 직전 문장은 그대로 두고
+// 모자란 만큼을 "새 문장 몇 개"로 더하게 한다(AI가 쓰는 문장은 대개 55자 이상).
+function lengthFixPrompt(parsed, range, unusedIds = []) {
+  const m = measure(parsed.text);
+  const prev = JSON.stringify({ sentences: parsed.sentences.map(s => ({ text: s.text, evidence: s.evidence })) });
+  const goal = `NEIS ${range.min}~${range.max}바이트(공백 포함 약 ${range.chars.min}~${range.chars.max}자)`;
+  if (m.bytes < range.min) {
+    const need = Math.round(((range.min + range.max) / 2 - m.bytes) / 2.6);
+    const add = Math.max(1, Math.ceil(need / 55)); // 넘치면 fitByDropping이 문장을 빼서 맞춘다
+    return [
+      `직전 답은 ${m.bytes}바이트(${m.chars}자)로 ${goal}보다 짧습니다. 약 ${need}자가 더 필요합니다.`,
+      `직전 답: ${prev}`,
+      `직전 답의 문장은 고치지 말고 그대로 두고, 새 문장 ${add}개(각각 60~80자)를 알맞은 자리에 더해 전체를 다시 JSON으로 주세요.`,
+      unusedIds.length ? `새 문장에는 아직 쓰지 않은 근거 ${unusedIds.join(', ')}를 먼저 반영하세요.` : '',
+      '새 문장도 근거에 없는 활동·수치·성과를 지어내지 말고, 근거 속 장면을 더 구체적으로 풀어 씁니다: 어떤 방법으로 했는지, 어떤 과정을 거쳤는지, 거기서 드러난 역량과 태도, 이후의 변화. 이미 쓴 내용을 되풀이하지 않습니다. 문장마다 evidence를 답니다.'
+    ].filter(Boolean).join('\n');
+  }
+  return [
+    `직전 답은 ${m.bytes}바이트(${m.chars}자)로 ${goal}보다 깁니다. 약 ${Math.round((m.bytes - (range.min + range.max) / 2) / 2.6)}자를 줄여 주세요.`,
+    `직전 답: ${prev}`,
+    '겹치는 표현과 덜 중요한 수식어부터 덜어 내고, 근거와 핵심 장면은 남깁니다. 문장마다 evidence를 답니다.'
+  ].join('\n');
+}
+// 범위보다 길면 AI에게 다시 묻지 않고 이 PC에서 문장 하나를 빼서 맞춰 본다(요금 없음).
+// 뺄 때는 다른 문장이 같은 근거를 다루고 있는 문장을 먼저 뺀다. 맞출 수 없으면 null.
+function fitByDropping(parsed, range) {
+  if (neisBytes(parsed.text) <= range.max) return null;
+  const n = parsed.sentences.length;
+  const candidates = [];
+  for (let i = 0; i < n; i++) {
+    const rest = parsed.sentences.filter((_, j) => j !== i);
+    const text = rest.map(s => s.text).join(' ');
+    const b = neisBytes(text);
+    if (b < range.min || b > range.max) continue;
+    const covered = new Set(rest.flatMap(s => s.evidence));
+    const lost = parsed.sentences[i].evidence.filter(id => !covered.has(id)).length;
+    candidates.push({ i, lost, sentences: rest, text });
+  }
+  candidates.sort((x, y) => x.lost - y.lost || y.i - x.i);
+  return candidates.length ? { ...parsed, sentences: candidates[0].sentences, text: candidates[0].text } : null;
+}
+// 끝까지 NEIS 한도를 넘으면 마지막 문장부터 덜어 낸다(한 문장은 남긴다).
+function trimToMax(parsed, range) {
+  const sentences = [...parsed.sentences];
+  while (sentences.length > 1 && neisBytes(sentences.map(s => s.text).join(' ')) > range.maxBytes) sentences.pop();
+  return { ...parsed, sentences, text: sentences.map(s => s.text).join(' ') };
+}
+
+const AREA_GUIDE = {
+  subject: {
+    label: '과목별 세부능력 및 특기사항',
+    focus: '성취기준에 따른 성취수준의 특성, 학습활동 참여도와 태도, 자기주도적 학습에 의한 변화와 성장 정도를 중심으로 쓴다. 수업과 수행평가에서 관찰한 구체적 장면(무엇을 탐구·발표·해결했는지)과 거기서 드러난 역량을 연결한다.'
+  }
+};
+
+const BANNED = [
+  '공인어학시험(TOEIC·HSK 등) 이름·점수',
+  '교내·외 대회 이름, 참가 사실, 수상 실적(행사로 바꿔 쓰기도 금지)',
+  '교외상(표창장·감사장 등), 인증시험, 자격증 이름·취득 사실',
+  '모의고사·학력평가 성적, 등급·석차·원점수, 수행평가 점수 같은 성적 수치',
+  '논문 투고·학회 발표, 도서 출간, 특허 등 지식재산권',
+  '해외 활동, 부모·친척의 직업·지위 암시, 장학금',
+  '특정 대학명·기관명·상호명·강사명, 학교명·학교 축제명·학교 별칭',
+  '방과후학교, MOOC·KOCW, 학원·과외 등 사교육',
+  '연구보고서(소논문)의 제목·주제·참여 인원·소요 시간'
+];
+
+function evidenceLine(e) {
+  const head = [e.id, e.kind, e.date].filter(Boolean).join(' · ');
+  return `- [${head}] ${String(e.text || '').replace(/\s+/g, ' ').trim()}`;
+}
+
+// 입력: { area, subject, evidence:[{id,kind,date,text}], traits:[string], style, targetBytes, maxChars, tone }
+function buildPrompt(input) {
+  const area = AREA_GUIDE[input.area] || AREA_GUIDE.subject;
+  const range = lengthRange(input.targetBytes, input.maxChars);
+  const evidence = (input.evidence || []).filter(e => e && String(e.text || '').trim());
+  const traits = (input.traits || []).map(t => String(t).trim()).filter(Boolean);
+  const system = [
+    '당신은 한국 고등학교 교사가 학교생활기록부 문장을 다듬는 것을 돕는 보조 도구입니다.',
+    '「2026학년도 학교생활기록부 기재요령(고등학교)」을 반드시 지킵니다. 최종 입력과 책임은 교사에게 있습니다.',
+    '가장 중요한 원칙: 교사가 준 근거에 있는 사실만 씁니다. 근거에 없는 활동·수치·성과·감정·진로를 지어내거나 부풀리지 않습니다. 분량은 지어내서 채우지 말고, 근거 속 장면을 구체적으로 풀어 채웁니다.',
+    `영역: ${area.label}. ${area.focus}`,
+    '문체: 학생 이름이나 "학생은", "이 학생은" 같은 주어를 쓰지 않고, 문장을 "~함.", "~임.", "~음.", "~보임."처럼 명사형으로 끝맺습니다. 1인칭(나는, 저는)과 "~습니다"체를 쓰지 않습니다.',
+    '단순 나열을 피하고, 활동 → 드러난 역량 → 변화·성장의 흐름이 보이게 씁니다. 과장된 수식어(매우 탁월한, 놀라운 등)를 남발하지 않습니다.',
+    `다음은 어떤 경우에도 쓰지 않습니다: ${BANNED.join('; ')}.`,
+    '근거 글 속 [학생A], 학생B 같은 기호는 다른 학생이거나 이 학생을 가린 것입니다. 결과 문장에 기호나 다른 학생 이야기를 넣지 말고, "모둠원", "친구"처럼 씁니다.',
+    '"학생 보고서" 근거는 학생이 직접 쓴 산출물입니다. 학생의 문장을 그대로 옮기거나 짜깁기하지 말고, 보고서에서 확인되는 수행 사실(탐구 주제의 성격, 탐구 방법, 자료 해석, 결론을 끌어낸 과정)과 "교사 평가"를 중심으로 교사가 관찰한 문장으로 새로 씁니다. 보고서 제목, 참고 도서·논문·웹사이트 이름, 외부 기관·대학 이름, 보고서 속 수치는 옮기지 않습니다.',
+    '교사가 고른 특성은 근거와 어긋나지 않을 때만 반영합니다. 개선이 필요한 특성은 성장을 돕는 교육적 관점에서 완곡하고 구체적으로 씁니다.',
+    `분량: NEIS 바이트로 ${range.min}~${range.max}바이트에 맞춥니다(한글 1자 3바이트, 띄어쓰기·숫자·문장부호 1바이트). 공백 포함 약 ${range.chars.min}~${range.chars.max}자, ${Math.max(2, Math.round(range.chars.max / 90))}문장 안팎입니다. 이 범위보다 짧으면 안 되고, ${range.maxBytes}바이트는 절대 넘지 않습니다.`,
+    '출력은 JSON 하나만: {"sentences":[{"text":"문장.","evidence":["E1"]}]}. 각 문장의 evidence에는 그 문장의 근거가 된 id(E·M·T로 시작)를 하나 이상 넣습니다. 근거로 댈 수 없는 문장은 쓰지 않습니다. 설명이나 마크다운은 쓰지 않습니다.'
+  ].join('\n');
+  const user = [
+    input.subject ? `과목: ${String(input.subject).trim()}` : '',
+    evidence.length ? `교사의 관찰·평가 근거:\n${evidence.map(evidenceLine).join('\n')}` : '교사의 관찰·평가 근거: (없음)',
+    traits.length ? `교사가 고른 학생 특성:\n${traits.map((t, i) => `- [T${i + 1}] ${t}`).join('\n')}` : '',
+    input.style ? `교사 문체 예시(문체만 참고하고 내용은 가져오지 말 것):\n${String(input.style).trim()}` : '',
+    input.tone === 'shorter' ? '이전보다 더 짧고 핵심만 담아 주세요.' : input.tone === 'longer' ? '근거 안에서 장면을 더 구체적으로 풀어 주세요. 분량 한도는 지킵니다.' : '',
+    '위 근거로 문장을 써 주세요.'
+  ].filter(Boolean).join('\n\n');
+  return { system, user, range, traitIds: traits.map((t, i) => ({ id: `T${i + 1}`, text: t })) };
+}
+
+// AI 답에서 JSON을 꺼낸다. 코드 블록·앞뒤 설명이 붙어도 견딘다.
+function extractJson(raw) {
+  const text = String(raw || '').trim();
+  const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const body = fenced ? fenced[1] : text;
+  const start = body.indexOf('{');
+  const end = body.lastIndexOf('}');
+  if (start < 0 || end <= start) return null;
+  try { return JSON.parse(body.slice(start, end + 1)); } catch { return null; }
+}
+
+// 결과 문장에서 가명 기호와 주어를 걷어 낸다(학생 이름은 생기부 문장에 들어가지 않는다).
+function cleanSentence(s) {
+  return String(s || '')
+    .replace(/\[?학생[A-Z]{1,2}\]?(?:은|는|이|가|의|을|를|와|과)?\s?/g, '')
+    .replace(/\[(?:학생|이름\d+|학번|반번호|학년반번호|번호|전화번호|이메일)\]\s?/g, '')
+    .replace(/^(?:이\s)?학생(?:은|는|이)\s/, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+// 답을 문장 목록으로. 알 수 없는 근거 id는 버린다. JSON이 아니면 문장으로 잘라 근거 없음으로 둔다.
+function parseResult(raw, validIds) {
+  const valid = new Set(validIds || []);
+  const json = extractJson(raw);
+  let sentences = [];
+  if (json && Array.isArray(json.sentences)) {
+    sentences = json.sentences.map(s => ({
+      text: cleanSentence(typeof s === 'string' ? s : s && s.text),
+      evidence: (Array.isArray(s && s.evidence) ? s.evidence : []).map(x => String(x).trim()).filter(id => valid.has(id))
+    }));
+  } else {
+    const plain = String(raw || '').replace(/```[\s\S]*?```/g, '').trim();
+    sentences = (plain.match(/[^.!?\n]+[.!?]?/g) || []).map(t => ({ text: cleanSentence(t), evidence: [] }));
+  }
+  sentences = sentences.filter(s => s.text).map(s => ({ ...s, text: /[.!?]$/.test(s.text) ? s.text : s.text + '.' }));
+  return { sentences, text: sentences.map(s => s.text).join(' '), structured: !!json };
+}
+
+module.exports = { lengthRange, measure, fits, lengthGap, lengthFixPrompt, fitByDropping, trimToMax, buildPrompt, parseResult, cleanSentence, extractJson, AREA_GUIDE };

@@ -9,6 +9,9 @@ const net = require('net');
 const crypto = require('crypto');
 const { autoUpdater } = require('electron-updater');
 const aiPrivacy = require('./src/ai_privacy');
+const recordDraft = require('./src/record_draft');
+const reportExtract = require('./src/report_extract');
+const recordBatch = require('./src/record_batch');
 const neisApi = require('./src/neis-api.js');
 const comciganApi = require('./src/comcigan-api.js');
 const { resolveGoogleOAuthConfig } = require('./src/google_oauth_config.js');
@@ -346,9 +349,11 @@ function requestOllamaJson(pathname, body = null, timeoutMs = 20000) {
         'Content-Length': Buffer.byteLength(data)
       } : {}
     }, (res) => {
-      let raw = '';
-      res.on('data', (chunk) => { raw += chunk; });
+      // 한글이 응답 조각 경계에서 잘려 깨지지 않도록 바이트를 모았다가 한 번에 글자로 바꾼다.
+      const chunks = [];
+      res.on('data', (chunk) => { chunks.push(Buffer.from(chunk)); });
       res.on('end', () => {
+        const raw = Buffer.concat(chunks).toString('utf8');
         try {
           resolve({ ok: res.statusCode >= 200 && res.statusCode < 300, statusCode: res.statusCode, data: raw ? JSON.parse(raw) : {} });
         } catch (err) {
@@ -882,15 +887,25 @@ function createWidgetWindow(type) {
 
   win.once('ready-to-show', () => win.show());
 
-  const saveBounds = () => {
+  // 끄는 동안 픽셀마다 저장하지 않고, 움직임이 멈춘 뒤 한 번만 저장한다.
+  let saveBoundsTimer = null;
+  const saveBoundsNow = () => {
+    clearTimeout(saveBoundsTimer);
+    saveBoundsTimer = null;
     if (win && !win.isDestroyed()) {
       db.setSetting(`widget_window_bounds_${type}`, JSON.stringify(win.getBounds()));
     }
   };
+  const saveBounds = () => {
+    clearTimeout(saveBoundsTimer);
+    saveBoundsTimer = setTimeout(saveBoundsNow, 400);
+  };
   win.on('move', saveBounds);
   win.on('resize', saveBounds);
+  win.on('close', () => { if (saveBoundsTimer) saveBoundsNow(); });
 
   win.on('closed', () => {
+    clearTimeout(saveBoundsTimer);
     widgetWindows[type] = null;
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('widget-window-closed', type);
@@ -1135,7 +1150,51 @@ ipcMain.handle('switch-user-database', (e, uid, options = {}) => {
 });
 
 ipcMain.handle('get-setting', (e, key, def) => db.getSetting(key, def));
-ipcMain.handle('set-setting', (e, key, val) => db.setSetting(key, val));
+// ── AI별 API 키·모델 따로 보관 ─────────────────────────────
+// 다른 기능들은 지금 쓰는 AI의 키를 'ai_api_key'에서 읽는다. 여기서는 AI마다 키·모델을 따로 기억해 두었다가,
+// 쓰는 AI가 바뀌면 그 AI의 키·모델을 'ai_api_key'·'ai_model'로 되돌려 놓는다. 다시 입력할 필요가 없다.
+const EXTERNAL_AI_PROVIDERS = ['claude', 'gemini', 'groq', 'openrouter'];
+function activeAiProvider() {
+  const engine = String(db.getSetting('ai_engine', '') || '');
+  if (EXTERNAL_AI_PROVIDERS.includes(engine)) return engine;
+  return engine === 'cloud' ? String(db.getSetting('ai_provider', 'claude') || 'claude') : '';
+}
+function aiSlots(name) { try { return JSON.parse(db.getSetting(name, '{}')) || {}; } catch { return {}; } }
+function aiKeyFor(provider) {
+  const keys = aiSlots('ai_api_keys');
+  return keys[provider] || (activeAiProvider() === provider ? db.getSetting('ai_api_key', '') : '');
+}
+function rememberActiveAiSlot() {
+  const p = activeAiProvider();
+  if (!p) return;
+  const keys = aiSlots('ai_api_keys'); const models = aiSlots('ai_models');
+  const key = String(db.getSetting('ai_api_key', '') || ''); const model = String(db.getSetting('ai_model', '') || '');
+  let changed = false;
+  if (key && !keys[p]) { keys[p] = key; changed = true; }
+  if (model && !models[p]) { models[p] = model; db.setSetting('ai_models', JSON.stringify(models)); }
+  if (changed) db.setSetting('ai_api_keys', JSON.stringify(keys));
+}
+function setSettingWithAiSlots(key, val) {
+  if (!['ai_api_key', 'ai_model', 'ai_engine', 'ai_provider'].includes(key)) return db.setSetting(key, val);
+  rememberActiveAiSlot(); // 예전 버전에서 넣어 둔 키도 지금 AI 자리에 먼저 옮겨 둔다
+  const before = activeAiProvider();
+  const result = db.setSetting(key, val);
+  const after = activeAiProvider();
+  if ((key === 'ai_api_key' || key === 'ai_model') && after) {
+    const name = key === 'ai_api_key' ? 'ai_api_keys' : 'ai_models';
+    const slots = aiSlots(name); const v = String(val || '').trim();
+    if (v) slots[after] = v; else delete slots[after];
+    db.setSetting(name, JSON.stringify(slots));
+  }
+  if ((key === 'ai_engine' || key === 'ai_provider') && after && after !== before) {
+    db.setSetting('ai_api_key', aiSlots('ai_api_keys')[after] || '');
+    const model = aiSlots('ai_models')[after];
+    if (model) db.setSetting('ai_model', model);
+  }
+  return result;
+}
+ipcMain.handle('set-setting', (e, key, val) => setSettingWithAiSlots(key, val));
+ipcMain.handle('get-ai-slots', () => ({ keys: aiSlots('ai_api_keys'), models: aiSlots('ai_models'), active: activeAiProvider() }));
 ipcMain.handle('get-all-settings', () => db.getAllSettings());
 ipcMain.handle('get-auto-launch', () => {
   if (process.platform !== 'win32' && process.platform !== 'darwin') return false;
@@ -1435,6 +1494,10 @@ ipcMain.handle('update-counseling', (e, id, data) => db.updateCounseling(id, dat
 ipcMain.handle('delete-counseling', (e, id) => db.deleteCounseling(id));
 
 ipcMain.handle('get-observations', (e, filter) => db.getObservations(filter));
+ipcMain.handle('get-reports', (e, filter) => db.getReports(filter || {}));
+ipcMain.handle('add-report', (e, data) => db.addReport(data));
+ipcMain.handle('update-report', (e, id, data) => db.updateReport(id, data));
+ipcMain.handle('delete-report', (e, id) => db.deleteReport(id));
 ipcMain.handle('add-observation', (e, data) => db.addObservation(data));
 ipcMain.handle('update-observation', (e, id, data) => db.updateObservation(id, data));
 ipcMain.handle('delete-observation', (e, id) => db.deleteObservation(id));
@@ -2189,6 +2252,38 @@ async function extractPdfText(buffer) {
   return String(result && result.text || '').trim();
 }
 
+// 사진 글자 인식(OCR). 보고서를 여러 장 올릴 때 매번 엔진을 새로 띄우지 않도록 잠시 살려 두었다가 1분 동안 쓰지 않으면 닫는다.
+let reportOcrWorker = null;
+let reportOcrTimer = null;
+let reportOcrQueue = Promise.resolve();
+function ocrReportImage(buffer) {
+  const job = reportOcrQueue.then(async () => {
+    clearTimeout(reportOcrTimer);
+    if (!reportOcrWorker) {
+      const { createWorker } = require('tesseract.js');
+      reportOcrWorker = await createWorker('kor+eng', 1, { logger: () => {} });
+    }
+    const { data: { text } } = await reportOcrWorker.recognize(buffer);
+    reportOcrTimer = setTimeout(() => { const w = reportOcrWorker; reportOcrWorker = null; if (w) w.terminate().catch(() => {}); }, 60000);
+    return String(text || '');
+  });
+  reportOcrQueue = job.catch(() => {});
+  return job;
+}
+
+// 보고서 파일 하나에서 글을 뽑고, 파일 이름으로 학생을 짐작해 돌려준다.
+ipcMain.handle('report-extract-file', async (e, filePath) => {
+  try {
+    const r = await reportExtract.extractReportText(filePath, { pdf: extractPdfText, ocr: ocrReportImage });
+    if (r.error) return r;
+    let match = null;
+    try { match = reportExtract.matchStudentByFileName(r.name, db.getStudents()); } catch { match = null; }
+    return { ...r, studentId: match ? match.id : null };
+  } catch (err) {
+    return { error: '파일을 읽는 중 오류가 발생했습니다: ' + (err && err.message || err) };
+  }
+});
+
 ipcMain.handle('ai-chat-extract-file', async (e, filePath) => {
   try {
     const p = String(filePath || '');
@@ -2249,9 +2344,10 @@ function httpsPostJson(hostnameOrUrl, pathOrUndefined, headers, body) {
       req.setHeader(key, String(value));
     });
     req.on('response', (res) => {
-      let data = '';
-      res.on('data', (chunk) => { data += chunk; });
-      res.on('end', () => resolve({ data, statusCode: res.statusCode }));
+      // 한글이 응답 조각 경계에서 잘려 깨지지 않도록 바이트를 모았다가 한 번에 글자로 바꾼다.
+      const chunks = [];
+      res.on('data', (chunk) => { chunks.push(Buffer.from(chunk)); });
+      res.on('end', () => resolve({ data: Buffer.concat(chunks).toString('utf8'), statusCode: res.statusCode }));
       res.on('error', (err) => resolve({ error: `네트워크 오류: ${err.message}` }));
     });
     req.on('error', (err) => resolve({ error: `네트워크 오류: ${err.message}` }));
@@ -2283,9 +2379,9 @@ function httpsRequestJson(url, method, headers, body, timeoutMs = 20000) {
       req.setHeader(key, String(value));
     });
     req.on('response', (res) => {
-      let data = '';
-      res.on('data', (chunk) => { data += chunk; });
-      res.on('end', () => finish({ data, statusCode: res.statusCode }));
+      const chunks = [];
+      res.on('data', (chunk) => { chunks.push(Buffer.from(chunk)); });
+      res.on('end', () => finish({ data: Buffer.concat(chunks).toString('utf8'), statusCode: res.statusCode }));
       res.on('error', (err) => finish({ error: `네트워크 오류: ${err.message}` }));
     });
     req.on('error', (err) => finish({ error: `네트워크 오류: ${err.message}` }));
@@ -2335,7 +2431,16 @@ async function runClaude(apiKey, model, text, options = {}) {
   if (res.error) return res;
   try {
     const json = JSON.parse(res.data);
-    return { result: json.content?.[0]?.text || '' };
+    // 키가 틀리거나 한도를 넘으면 Claude는 {"type":"error"}로 답한다. 빈 답으로 넘기지 말고 이유를 알린다.
+    if (json.type === 'error' || json.error) {
+      const type = json.error?.type || '';
+      const msg = json.error?.message || JSON.stringify(json.error || json);
+      if (type === 'authentication_error') return { error: 'Claude API 키가 올바르지 않습니다. 설정 → AI에서 키를 다시 붙여 넣어 주세요.' };
+      if (type === 'rate_limit_error') return { error: 'Claude 사용 한도에 걸렸습니다. 잠시 뒤 다시 시도해 주세요.' };
+      if (type === 'not_found_error') return { error: `Claude 모델을 찾을 수 없습니다(${model}). 설정 → AI에서 모델을 다시 골라 주세요.` };
+      return { error: `Claude 오류: ${msg}` };
+    }
+    return { result: (json.content || []).filter(c => c.type === 'text').map(c => c.text || '').join('') };
   } catch (err) {
     return { error: err.message };
   }
@@ -2390,6 +2495,13 @@ async function runGemini(apiKey, model, text, options = {}) {
     // API 오류 응답 처리
     if (json.error) {
       const msg = json.error.message || '';
+      // 월 지출 한도(결제 계정에 걸어 둔 상한)는 기다려도 풀리지 않으므로 따로 안내한다.
+      if (/spending cap|spend cap/i.test(msg)) {
+        return { error: 'Gemini 월 지출 한도에 도달했습니다. Google AI Studio(ai.studio/spend)에서 한도를 올리거나, 다음 달까지 기다리거나, 설정 → AI에서 다른 AI를 골라 주세요.' };
+      }
+      if (/API key not valid|API_KEY_INVALID/i.test(msg)) {
+        return { error: 'Gemini API 키가 올바르지 않습니다. 설정 → AI에서 키를 다시 붙여 넣어 주세요.' };
+      }
       if (msg.includes('quota') || msg.includes('RESOURCE_EXHAUSTED')) {
         return { error: `Gemini 무료 한도 초과입니다. 설정에서 모델을 "gemini-2.0-flash"로 바꿔보세요.` };
       }
@@ -3224,6 +3336,295 @@ ipcMain.handle('sv-ai-summary', async (event, payload = {}) => {
     return { ...r, engine: cloud ? 'cloud' : 'local', provider };
   } catch (err) { return { error: err.message }; }
 });
+// ── 생기부 문장 만들기 ─────────────────────────────────────
+// 설정의 AI(클라우드 키가 있으면 클라우드, 아니면 로컬)를 고른다.
+function resolveRecordAiRoute() {
+  const engine = String(db.getSetting('ai_engine', 'local_lite'));
+  const provider = ['claude', 'gemini', 'groq', 'openrouter'].includes(engine) ? engine : (engine === 'cloud' ? db.getSetting('ai_provider', 'claude') : '');
+  const apiKey = db.getSetting('ai_api_key', '');
+  const defaults = { gemini: 'gemini-2.5-flash', groq: 'openai/gpt-oss-20b', openrouter: 'google/gemma-4-31b-it:free', claude: 'claude-haiku-4-5-20251001' };
+  const local = ['local_lite', 'local_basic', 'local_pro'].includes(engine) ? engine : 'local_lite';
+  return { cloud: !!(provider && apiKey), provider, apiKey, model: db.getSetting('ai_model', '') || defaults[provider] || '', local };
+}
+
+// ── 보고서 요지: 클라우드로 보낼 때 학생 보고서 본문(최대 1,100자) 대신 PC 안 로컬 AI가 줄인 요지를 보낸다.
+// 요금(입력 글자 수)이 크게 줄고, 학생이 쓴 글이 밖으로 덜 나간다. 한 번 만든 요지는 저장해 두고 다시 쓴다.
+function reportHash(r) {
+  return require('crypto').createHash('sha1').update(`${r.title || ''}\n${r.content || ''}`).digest('hex').slice(0, 16);
+}
+let reportSummaryQueue = Promise.resolve();
+function summarizeReportLocally(report, engine) {
+  const job = reportSummaryQueue.then(async () => {
+    const status = await getOllamaStatus(engine);
+    if (!status.ready) return '';
+    const body = String(report.content || '').replace(/\s+/g, ' ').trim().slice(0, 6000);
+    const prompt = [
+      '다음은 학생이 낸 과제 보고서다. 교사가 학생부 세특의 근거로 볼 수 있도록 요지만 정리하라.',
+      '- 탐구 주제·방법, 결과와 해석, 학생이 밝힌 어려움·깨달음을 3줄 이내의 짧은 문장으로 쓴다.',
+      '- 학생 문장을 그대로 옮기지 말고 사실만 간추린다. 책·논문·웹사이트·대학·기관 이름, 사람 이름, 수치는 빼라.',
+      '- 반드시 한국어로, JSON {"summary": "요지"} 하나만 출력한다.',
+      '',
+      `과제: ${report.title || '(제목 없음)'}`,
+      `보고서: ${body}`
+    ].join('\n');
+    // format:'json'으로 받아야 작은 모델이 생각 과정을 답에 섞지 않는다.
+    const r = await requestOllamaJson('/api/generate', { model: getOllamaModelForEngine(engine), stream: false, think: false, format: 'json', prompt, options: { temperature: 0.2, num_ctx: 8192, num_predict: 400 } }, 120000);
+    if (!r.ok) return '';
+    let text = '';
+    try { const j = JSON.parse(String(r.data?.response || '')); text = Array.isArray(j.summary) ? j.summary.join(' ') : String(j.summary || ''); } catch { text = ''; }
+    text = text.replace(/<think>[\s\S]*?<\/think>/g, '').replace(/^\s*[-*•]\s*/gm, '').replace(/\s+/g, ' ').trim();
+    // 한국어 요지가 아니거나(영어 생각 과정 등) 너무 짧으면 버리고 원문을 쓴다.
+    const hangul = (text.match(/[가-힣]/g) || []).length;
+    const latin = (text.match(/[A-Za-z]/g) || []).length;
+    if (hangul < 20 || latin > hangul * 0.3) return '';
+    // 작은 모델이 지시를 어기고 남긴 대학·기관·논문·도서 이름은 기재요령 점검 규칙으로 찾아 지운다.
+    try {
+      const RR = require('./src/record_rules');
+      const cut = RR.check(text, { area: 'subject' }).issues
+        .filter(i => ['university', 'institution', 'paper', 'thesis', 'publishing', 'lecturer', 'mooc', 'private_ed'].includes(i.rule))
+        .sort((x, y) => y.start - x.start);
+      cut.forEach(i => { text = text.slice(0, i.start) + '외부 자료' + text.slice(i.end); });
+    } catch (_) {}
+    return text.slice(0, 450);
+  });
+  reportSummaryQueue = job.catch(() => '');
+  return job;
+}
+// 화면이 보낸 근거 중 보고서(rp:번호)를 요지로 바꾼다. 요지를 못 만들면(로컬 AI 없음) 원래 글을 그대로 쓴다.
+async function useReportSummaries(payload, route) {
+  if (!route.cloud || !Array.isArray(payload.evidence)) return payload;
+  const evidence = [];
+  for (const e of payload.evidence) {
+    const m = /^rp:(\d+)$/.exec(String(e && e.ref || ''));
+    const report = m ? db.getReport(+m[1]) : null;
+    if (!report) { evidence.push(e); continue; }
+    const hash = reportHash(report);
+    let summary = report.summary_hash === hash ? report.summary : '';
+    if (!summary) {
+      summary = await summarizeReportLocally(report, route.local).catch(() => '');
+      if (summary) db.setReportSummary(report.id, summary, hash);
+    }
+    if (!summary) { evidence.push(e); continue; }
+    const parts = [];
+    if (report.title) parts.push(`과제: ${report.title}`);
+    if (report.teacher_note) parts.push(`교사 평가: ${report.teacher_note}`);
+    parts.push(`보고서 요지(학생 작성 내용을 간추림): ${summary}`);
+    evidence.push({ ...e, text: parts.join(' · ') });
+  }
+  return { ...payload, evidence };
+}
+
+// 화면에서 받은 재료를 PC 안에서 가린 뒤 지시문으로 만든다. 학생 이름·학번은 이 단계를 지나면 남지 않는다.
+// 근거마다 E1, E2… 를 붙이고, 화면의 기록 번호(ref)와 짝을 돌려준다.
+function buildRecordDraftRequest(payload = {}) {
+  const roster = loadAiRoster();
+  const mask = (t, n) => aiPrivacy.maskStudentText(String(t || '').slice(0, n), roster);
+  const refs = {};
+  const evidence = [];
+  (Array.isArray(payload.evidence) ? payload.evidence : []).slice(0, 60).forEach(e => {
+    const text = mask(e && e.text, 1500).trim();
+    if (!text) return;
+    const id = `E${evidence.length + 1}`;
+    refs[id] = String(e.ref || id);
+    evidence.push({ id, kind: String(e.kind || '').slice(0, 20), date: String(e.date || '').slice(0, 10), text });
+  });
+  const memo = mask(payload.memo, 2000).trim();
+  if (memo) { refs.M1 = 'memo'; evidence.push({ id: 'M1', kind: '교사 메모', date: '', text: memo }); }
+  const traits = (Array.isArray(payload.traits) ? payload.traits : []).slice(0, 20).map(t => mask(t, 40).trim()).filter(Boolean);
+  const prompt = recordDraft.buildPrompt({
+    area: String(payload.area || 'subject'),
+    subject: mask(payload.subject, 40),
+    evidence,
+    traits,
+    style: mask(payload.style, 1500),
+    targetBytes: payload.targetBytes,
+    maxChars: payload.maxChars,
+    tone: payload.tone
+  });
+  prompt.traitIds.forEach(t => { refs[t.id] = 'trait:' + t.text; });
+  return { prompt, refs, roster, validIds: Object.keys(refs) };
+}
+
+// 혹시 답에 학생 이름·학번이 섞여 오면 지운다(생기부 문장에는 이름이 들어가지 않는다).
+function cleanDraft(parsed, roster) {
+  parsed.sentences = parsed.sentences.map(s => ({ ...s, text: recordDraft.cleanSentence(aiPrivacy.maskStudentText(s.text, roster)) })).filter(s => s.text);
+  parsed.text = parsed.sentences.map(s => s.text).join(' ');
+  return parsed;
+}
+
+ipcMain.handle('record-draft-preview', async (e, payload = {}) => {
+  try {
+    const route = resolveRecordAiRoute();
+    const { prompt } = buildRecordDraftRequest(await useReportSummaries(payload, route));
+    return { cloud: route.cloud, provider: route.provider, system: prompt.system, user: prompt.user };
+  } catch (err) { return { error: err.message }; }
+});
+
+ipcMain.handle('record-draft-engine', () => {
+  const route = resolveRecordAiRoute();
+  return { cloud: route.cloud, provider: route.provider, model: route.model, local: route.local };
+});
+
+ipcMain.handle('record-draft-generate', async (e, payload = {}) => {
+  try {
+    const route = resolveRecordAiRoute();
+    const { prompt, refs, roster, validIds } = buildRecordDraftRequest(await useReportSummaries(payload, route));
+    if (!validIds.some(id => /^[EM]/.test(id)) && !validIds.some(id => /^T/.test(id))) {
+      return { error: '근거로 쓸 관찰 기록, 수행평가, 메모, 특성 중 하나 이상을 골라 주세요.' };
+    }
+    const ask = async (userText) => {
+      if (route.cloud) {
+        const r = await runAiProvider(route.provider, route.apiKey, route.model, '', { system: prompt.system, userPrompt: userText, maxTokens: 1600, json: true });
+        return r.error ? { error: r.error } : { raw: r.result || '' };
+      }
+      const status = await getOllamaStatus(route.local);
+      if (!status.ready) return { error: (status.message || '로컬 AI가 아직 준비되지 않았습니다.') + ' 설정 → AI에서 클라우드 AI 키를 넣거나 로컬 AI를 준비해 주세요.' };
+      const r = await requestOllamaJson('/api/generate', { model: getOllamaModelForEngine(route.local), stream: false, think: false, format: 'json', prompt: prompt.system + '\n\n' + userText, options: { temperature: 0.3, num_ctx: 8192, num_predict: 1400 } }, 240000);
+      return r.ok ? { raw: r.data?.response || '' } : { error: r.error || '로컬 AI 호출에 실패했습니다.' };
+    };
+    const first = await ask(prompt.user);
+    if (first.error) return { error: first.error };
+    let parsed = cleanDraft(recordDraft.parseResult(first.raw, validIds), roster);
+    // 교사가 정한 분량 범위를 지킨다. 벗어나면 직전 답을 주고 늘리거나 줄여 달라고 최대 두 번 다시 묻고,
+    // 범위에 가장 가까운 답을 쓴다. 근거를 빠뜨린 답이면 빠진 근거도 함께 알려 준다.
+    const range = prompt.range;
+    const evidenceIds = validIds.filter(id => /^[EM]/.test(id));
+    const used = p => new Set(p.sentences.flatMap(x => x.evidence));
+    const fitLocally = p => (p.text && recordDraft.fitByDropping(p, range)) || p; // 길면 문장 하나를 빼서 맞춰 본다(요금 없음)
+    parsed = fitLocally(parsed);
+    for (let i = 0; i < 2 && parsed.text && !recordDraft.fits(parsed.text, range); i++) {
+      const unused = evidenceIds.filter(id => !used(parsed).has(id));
+      const again = await ask(prompt.user + '\n\n' + recordDraft.lengthFixPrompt(parsed, range, unused));
+      if (again.error) break;
+      const p2 = fitLocally(cleanDraft(recordDraft.parseResult(again.raw, validIds), roster));
+      if (p2.text && recordDraft.lengthGap(p2.text, range) <= recordDraft.lengthGap(parsed.text, range)) parsed = p2;
+    }
+    parsed = recordDraft.trimToMax(parsed, range);
+    const m = recordDraft.measure(parsed.text);
+    const lengthNote = m.bytes < range.min ? `근거가 적어 ${m.bytes.toLocaleString()}Byte에 그쳤어요(목표 ${range.min.toLocaleString()}~${range.max.toLocaleString()}Byte). 관찰 기록이나 메모를 더 고르면 길어져요.` : '';
+    if (!parsed.text) return { error: 'AI가 문장을 만들지 못했습니다. 근거를 더 고르거나 다시 시도해 주세요.' };
+    return { ...parsed, lengthNote, range, refs, engine: route.cloud ? 'cloud' : 'local', provider: route.provider };
+  } catch (err) { return { error: err.message }; }
+});
+
+// ── 싸게 만들기(배치 API) ──────────────────────────────────
+// 학생마다 가린 지시문을 한 번에 맡기고, 나중에 화면이 열릴 때 결과를 받아 record_drafts에 저장한다.
+// 작업 목록에는 결과를 학생에게 되돌리는 데 필요한 것(학생 번호, 근거 번호, 가명→이름 짝)만 이 PC에 둔다.
+const RECORD_BATCH_KEY = 'record_draft_batch_jobs';
+function loadRecordBatchJobs() { try { return JSON.parse(db.getSetting(RECORD_BATCH_KEY, '[]')) || []; } catch { return []; } }
+function saveRecordBatchJobs(jobs) { db.setSetting(RECORD_BATCH_KEY, JSON.stringify(jobs)); }
+function publicRecordBatchJob(j) {
+  return { id: j.id, provider: j.provider, model: j.model, subject: j.subject, createdAt: j.createdAt, checkedAt: j.checkedAt || 0, students: j.items.map(it => it.studentId) };
+}
+function recordBatchKey(route) {
+  const key = String((route.provider ? aiKeyFor(route.provider) : '') || route.apiKey || '').replace(/[\r\n\t\s]+/g, '').trim();
+  return key && /^[\x21-\x7e]+$/.test(key) ? key : '';
+}
+function koStamp() {
+  const d = new Date();
+  return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+ipcMain.handle('record-draft-batch-list', () => loadRecordBatchJobs().map(publicRecordBatchJob));
+
+ipcMain.handle('record-draft-batch-create', async (e, { subject = '', entries = [] } = {}) => {
+  try {
+    const route = resolveRecordAiRoute();
+    if (!route.cloud || !recordBatch.PROVIDERS.includes(route.provider)) return { error: '싸게 만들기는 설정 → AI에서 Gemini나 Claude 키를 쓸 때만 됩니다.' };
+    const apiKey = recordBatchKey(route);
+    if (!apiKey) return { error: 'AI 설정에 저장된 API 키가 올바르지 않습니다. 설정 → AI에서 키를 다시 붙여 넣어 주세요.' };
+    const items = [];
+    const skipped = [];
+    for (const [i, en] of (Array.isArray(entries) ? entries : []).slice(0, 500).entries()) {
+      const payload = await useReportSummaries(en.payload || {}, route);
+      const { prompt, refs, validIds } = buildRecordDraftRequest(payload);
+      if (!validIds.length) { skipped.push({ studentId: en.studentId, reason: '근거 없음' }); continue; }
+      const guard = guardCloudPayload('', { system: prompt.system, userPrompt: prompt.user });
+      if (guard.error) { skipped.push({ studentId: en.studentId, reason: guard.error }); continue; }
+      items.push({ cid: `s${i}`, studentId: en.studentId, refs, validIds, range: prompt.range, restorePairs: guard.restorePairs, system: guard.options.system, user: guard.options.userPrompt });
+    }
+    if (!items.length) return { error: '보낼 학생이 없습니다. 근거가 있는 학생을 골라 주세요.', skipped };
+    const req = recordBatch.buildCreate(route.provider, route.model, items, 'record-draft');
+    const res = await httpsRequestJson(req.url, 'POST', recordBatch.headers(route.provider, apiKey), JSON.stringify(req.body), 60000);
+    if (res.error) return { error: res.error };
+    let json = null; try { json = JSON.parse(res.data); } catch { json = null; }
+    if (!json || res.statusCode >= 400 || json.error) return { error: recordBatch.errorMessage(route.provider, json, res.statusCode) };
+    const remote = recordBatch.parseCreate(route.provider, json);
+    if (!remote) return { error: '작업 번호를 받지 못했습니다. 잠시 뒤 다시 시도해 주세요.' };
+    const job = {
+      id: require('crypto').randomUUID(), provider: route.provider, model: route.model, remote, subject: String(subject || '').trim(), area: 'subject', createdAt: Date.now(),
+      items: items.map(({ system, user, ...keep }) => keep)
+    };
+    saveRecordBatchJobs([...loadRecordBatchJobs(), job]);
+    return { ok: true, job: publicRecordBatchJob(job), skipped };
+  } catch (err) { return { error: err.message }; }
+});
+
+ipcMain.handle('record-draft-batch-check', async (e, id) => {
+  try {
+    const jobs = loadRecordBatchJobs();
+    const job = jobs.find(j => j.id === id);
+    if (!job) return { error: '작업을 찾을 수 없습니다.' };
+    // 지금 다른 AI를 쓰고 있어도, 맡긴 AI의 키를 따로 기억하고 있으니 그 키로 결과를 받는다.
+    const apiKey = recordBatchKey({ provider: job.provider });
+    const name = job.provider === 'gemini' ? 'Gemini' : 'Claude';
+    if (!apiKey) return { state: 'running', warning: `이 작업은 ${name}로 맡겼습니다. 설정 → AI에 ${name} 키가 있어야 결과를 받을 수 있습니다.` };
+    const headers = recordBatch.headers(job.provider, apiKey);
+    const res = await httpsRequestJson(recordBatch.statusUrl(job.provider, job.remote), 'GET', headers, null, 30000);
+    if (res.error) return { state: 'running', warning: res.error };
+    let json = null; try { json = JSON.parse(res.data); } catch { json = null; }
+    if (!json || res.statusCode >= 400 || json.error && !json.done) {
+      if (res.statusCode === 404) { saveRecordBatchJobs(jobs.filter(j => j.id !== id)); return { state: 'failed', message: `${name}에 이 작업이 없습니다(기간이 지나 지워졌을 수 있습니다).` }; }
+      return { state: 'running', warning: recordBatch.errorMessage(job.provider, json, res.statusCode) };
+    }
+    const st = recordBatch.parseStatus(job.provider, json);
+    if (st.state === 'running') {
+      job.checkedAt = Date.now(); saveRecordBatchJobs(jobs);
+      return { state: 'running', counts: st.counts || null };
+    }
+    if (st.state === 'failed') { saveRecordBatchJobs(jobs.filter(j => j.id !== id)); return { state: 'failed', message: st.message }; }
+    let data = st.inline;
+    if (job.provider === 'claude') {
+      const r2 = await httpsRequestJson(st.resultsUrl, 'GET', headers, null, 60000);
+      if (r2.error || r2.statusCode >= 400) return { state: 'running', warning: r2.error || '결과를 내려받지 못했습니다. 잠시 뒤 다시 확인합니다.' };
+      data = r2.data;
+    }
+    const results = recordBatch.parseResults(job.provider, data, job.items);
+    const roster = loadAiRoster();
+    let drafts = {}; try { drafts = JSON.parse(db.getSetting('record_drafts', '{}')) || {}; } catch { drafts = {}; }
+    const out = { state: 'done', saved: [], kept: [], failed: [] };
+    for (const item of job.items) {
+      const r = results.find(x => x.cid === item.cid);
+      if (!r || r.error) { out.failed.push({ studentId: item.studentId, error: (r && r.error) || '결과가 없습니다.' }); continue; }
+      let parsed = cleanDraft(recordDraft.parseResult(aiPrivacy.restore(r.text, item.restorePairs), item.validIds), roster);
+      if (item.range) parsed = recordDraft.trimToMax((parsed.text && item.range.min && recordDraft.fitByDropping(parsed, item.range)) || parsed, item.range);
+      if (!parsed.text) { out.failed.push({ studentId: item.studentId, error: 'AI가 문장을 만들지 못했습니다.' }); continue; }
+      const key = `${item.studentId}|subject|${job.subject}`;
+      const prev = drafts[key];
+      // 맡긴 뒤에 선생님이 직접 고쳐 저장한 학생은 덮어쓰지 않는다.
+      if (prev && Number(prev.savedTs || 0) > job.createdAt) { out.kept.push(item.studentId); continue; }
+      drafts[key] = { text: parsed.text, memo: (prev && prev.memo) || '', traits: (prev && prev.traits) || [], subject: job.subject, area: 'subject', confirmed: false, savedAt: koStamp(), savedTs: Date.now(), batch: true,
+        noEvidence: parsed.sentences.filter(x => !x.evidence.length).length };
+      out.saved.push(item.studentId);
+    }
+    db.setSetting('record_drafts', JSON.stringify(drafts));
+    saveRecordBatchJobs(loadRecordBatchJobs().filter(j => j.id !== id));
+    return out;
+  } catch (err) { return { state: 'running', warning: err.message }; }
+});
+
+ipcMain.handle('record-draft-batch-cancel', async (e, id) => {
+  const jobs = loadRecordBatchJobs();
+  const job = jobs.find(j => j.id === id);
+  if (!job) return { ok: true };
+  const apiKey = recordBatchKey({ provider: job.provider });
+  if (apiKey) {
+    await httpsRequestJson(recordBatch.cancelUrl(job.provider, job.remote), 'POST', recordBatch.headers(job.provider, apiKey), '{}', 20000).catch(() => null);
+  }
+  saveRecordBatchJobs(jobs.filter(j => j.id !== id));
+  return { ok: true };
+});
+
 ipcMain.handle('sv-ai-engine', () => {
   const engine = String(db.getSetting('ai_engine', 'local_lite'));
   const provider = ['claude', 'gemini', 'groq', 'openrouter'].includes(engine) ? engine : (engine === 'cloud' ? db.getSetting('ai_provider', 'claude') : '');

@@ -5,12 +5,20 @@ const temp=fs.mkdtempSync(path.join(os.tmpdir(),'teacher-app-smoke-'));
 app.setPath('userData',temp);
 let win;
 const students=[{id:1,number:1,name:'테스트',class_group:'3학년 2반',phone:'010-1234-5678',parent_phone:'010-9876-5432',address:'기존 주소',note:'기존 메모'}];
-const memos=new Map();let timetable=[];const settings={};
+const reports=[{id:9,student_id:1,subject:'수학',title:'분수대 탐구',date:'2026-05-01',source_type:'pdf',file_name:'a.pdf',content:'나는 분수대 물줄기를 이차함수로 모델링하여 꼭짓점을 구하였다',teacher_note:'자료 해석이 정확함'}];const batchJobs=[];const memos=new Map();let timetable=[];const settings={};
 for(const [channel,handler] of Object.entries({
  'get-students':()=>students,'update-student':(_,id,data)=>Object.assign(students.find(s=>s.id===id),data),
  'get-daily-memos':()=>[],'get-daily-memo':(_,d)=>memos.get(d)||'',
  'set-daily-memo':(_,d,v)=>{memos.set(d,v);return true;},
  'get-timetable':()=>timetable,'replace-timetable':(_,data)=>{timetable=data;return true;},
+ 'get-observations':()=>[{id:7,student_id:1,date:'2026-04-12',subject:'수학',content:'꼭짓점 이동을 모둠원에게 설명함'}],'get-assessment-scores':()=>[],
+ 'get-reports':()=>reports,'add-report':(_,d)=>{reports.push({...d,id:reports.length+20});return reports.length+19;},
+ 'report-extract-file':(_,p)=>({ok:true,name:'1번_보고서.txt',sourceType:'text',text:'포물선 모양 분수대를 관찰하고 식으로 나타냈다',studentId:1}),
+ 'record-draft-engine':()=>({cloud:true,provider:'gemini'}),
+ 'record-draft-batch-list':()=>batchJobs,
+ 'record-draft-batch-create':(_,d)=>{global.lastBatch=d;const job={id:'j1',provider:'gemini',subject:d.subject,createdAt:Date.now(),students:d.entries.map(e=>e.studentId)};batchJobs.push(job);return {ok:true,job,skipped:[]};},
+ 'record-draft-batch-check':(_,id)=>{batchJobs.splice(0);const dr=JSON.parse(settings.record_drafts||'{}');dr['1|subject|수학']={text:'배치로 만든 문장임.',confirmed:false,savedAt:'12/12 09:00',savedTs:Date.now()};settings.record_drafts=JSON.stringify(dr);return {state:'done',saved:[1],kept:[],failed:[]};},
+ 'record-draft-generate':(_,p)=>{global.lastDraftPayload=p;return {sentences:[{text:'꼭짓점 이동을 설명함.',evidence:['E1']},{text:'탐구심이 강함.',evidence:[]},{text:'분수대 물줄기를 이차함수로 모델링하여 꼭짓점을 구함.',evidence:['E2']}],text:'꼭짓점 이동을 설명함. 탐구심이 강함.',refs:{E1:'ob:7'},engine:'local'};},
  'get-setting':(_,key,def)=>settings[key]??def,'get-all-settings':()=>settings,'set-setting':(_,key,value)=>{settings[key]=String(value);return true;},'get-assessments':()=>[]
 }))ipcMain.handle(channel,handler);
 app.whenReady().then(async()=>{
@@ -76,6 +84,81 @@ app.whenReady().then(async()=>{
  if(!document.getElementById('rc-bulk').value.includes('영어 발표를 주도함.'))throw Error('edit not written back');
  if(document.getElementById('rc-bulk').value.includes('TOEIC'))throw Error('old text left in bulk');
  })()`);
+ await win.webContents.executeJavaScript(fs.readFileSync(path.join(root,'src/pages/record_draft.js'),'utf8')+';void 0');
+ await win.webContents.executeJavaScript(`(async()=>{
+ await __pages.record_draft.render(document.getElementById('page-content'));await __pages.record_draft.init();
+ const subj=document.getElementById('rd-subject');subj.value='수학';subj.onchange({target:subj});
+ if(!document.querySelector('#rd-ev input[data-ref="ob:7"]'))throw Error('observation evidence missing');
+ if(!document.querySelector('#rd-ev input[data-ref="rp:9"]'))throw Error('report evidence missing');
+ document.querySelector('.rd-trait[data-t="탐구심 강함"]').click();
+ await document.getElementById('rd-gen').onclick();
+ await new Promise(r=>setTimeout(r,50));
+ if(!document.getElementById('rd-final').value.startsWith('꼭짓점 이동을 설명함. 탐구심이 강함.'))throw Error('draft not shown');
+ const auto=JSON.parse(await api.getSetting('record_drafts','{}'))['1|subject|수학'];
+ if(!auto||auto.confirmed!==false)throw Error('generated draft not auto-saved as unconfirmed');
+ if(!document.getElementById('rd-right').textContent.includes('근거 없는 문장 1개'))throw Error('missing evidence warning');
+ if(!document.getElementById('rd-right').textContent.includes('보고서 문장과 거의 같음'))throw Error('copied report sentence not flagged');
+ if(!document.getElementById('rd-copy').disabled)throw Error('copy allowed before confirmation');
+ const c=document.getElementById('rd-confirm');c.checked=true;c.onchange({target:c});
+ if(document.getElementById('rd-copy').disabled)throw Error('copy still blocked after confirmation');
+ await document.getElementById('rd-save').onclick();
+ // 여러 명 한꺼번에
+ window.confirm=()=>true;
+ document.querySelector('#rd-mode [data-mode="many"]').click();
+ if(!document.getElementById('rb-row-1'))throw Error('batch row missing');
+ if(!document.getElementById('rb-run').disabled)throw Error('saved student should not be preselected');
+ document.querySelector('[data-pick="all"]').click();
+ if(document.getElementById('rb-run').disabled)throw Error('pick all did not select');
+ await document.getElementById('rb-run').onclick();
+ if(!document.getElementById('rb-row-1').textContent.includes('저장됨'))throw Error('batch result not saved');
+ if(!document.getElementById('rb-run').disabled)throw Error('finished student still selected');
+ const ta=document.querySelector('.rb-text[data-id="1"]');ta.value='표에서 고친 문장임.';ta.oninput();
+ if(document.getElementById('rb-saveall').disabled)throw Error('save all not enabled');
+ await document.getElementById('rb-saveall').onclick();
+ const d=JSON.parse(await api.getSetting('record_drafts','{}'))['1|subject|수학'];
+ if(d.text!=='표에서 고친 문장임.')throw Error('save all did not persist');
+ document.querySelector('[data-pick="all"]').click();
+ if(!document.getElementById('rb-cheap'))throw Error('cheap button missing for gemini');
+ await document.getElementById('rb-cheap').onclick();
+ if(!document.getElementById('rd-batch').textContent.includes('싸게 만드는 중'))throw Error('job banner missing');
+ if(!document.getElementById('rb-run').disabled)throw Error('student in pending job still selected');
+ await document.querySelector('[data-job-check="j1"]').onclick();
+ if(document.querySelector('.rb-text[data-id="1"]').value!=='배치로 만든 문장임.')throw Error('batch result not loaded');
+ if(document.getElementById('rd-batch').textContent.includes('싸게 만드는 중'))throw Error('finished job still shown');
+ document.querySelector('.rb-open[data-id="1"]').click();
+ if(document.getElementById('rd-final').value!=='배치로 만든 문장임.')throw Error('open from batch did not load draft');
+ })()`);
+ assert.equal(global.lastDraftPayload.evidence[0].ref,'ob:7');assert.deepEqual(global.lastDraftPayload.traits,['탐구심 강함']);
+ assert.match(settings.record_drafts,/배치로 만든 문장임/);assert.equal(global.lastBatch.entries[0].payload.subject,'수학');
+ const rpEv=global.lastDraftPayload.evidence.find(e=>e.ref==='rp:9');
+ assert(rpEv&&rpEv.kind==='학생 보고서'&&/교사 평가: 자료 해석이 정확함/.test(rpEv.text),'report sent as evidence with teacher note');
+ await win.webContents.executeJavaScript(fs.readFileSync(path.join(root,'src/pages/student_reports.js'),'utf8')+';void 0');
+ await win.webContents.executeJavaScript(`(async()=>{
+ await __pages.student_reports.render(document.getElementById('page-content'));await __pages.student_reports.init();
+ if(!document.querySelector('.sr-item[data-id="9"]'))throw Error('report list missing');
+ document.querySelector('.sr-stu[data-id="1"]').click();
+ document.getElementById('sr-add').click();
+ })()`);
+ await win.webContents.executeJavaScript(`(async()=>{
+ const sel=document.getElementById('re-stu');if(sel.value!=='1')throw Error('selected student not preset');
+ document.getElementById('re-actadd').click();
+ document.getElementById('re-actsub').value='체육';document.getElementById('re-acttitle').value='멀리뛰기 이론 보고서';
+ await document.getElementById('re-actok').onclick();
+ if(document.getElementById('re-subject').value!=='체육'||document.getElementById('re-title').value!=='멀리뛰기 이론 보고서')throw Error('activity did not fill subject/title');
+ document.getElementById('re-content').value='포물선 모양 분수대를 관찰함';
+ await document.getElementById('re-save').onclick();
+ await new Promise(r=>setTimeout(r,50));
+ if(document.querySelectorAll('.sr-item').length!==2)throw Error('new report not listed');
+ document.getElementById('sr-add').click();
+ if(document.getElementById('re-title').value!=='멀리뛰기 이론 보고서')throw Error('last activity not preselected');
+ if(!document.querySelector('.re-act[data-k="체육|멀리뛰기 이론 보고서"]'))throw Error('activity chip missing');
+ document.querySelector('[data-close]').click();
+ document.getElementById('sr-bulk').click();
+ if(document.getElementById('rb-title').value!=='멀리뛰기 이론 보고서')throw Error('bulk activity not preselected');
+ document.querySelector('[data-close]').click();
+ })()`);
+ assert.equal(reports.length,2);assert.equal(reports[1].title,'멀리뛰기 이론 보고서');assert.equal(reports[1].subject,'체육');
+ assert.deepEqual(JSON.parse(settings.report_activities),[{subject:'체육',title:'멀리뛰기 이론 보고서'}]);
  console.log('Electron smoke passed: isolated bridge, contacts form, memo autosave, timetable navigation save');
  win.destroy();app.quit();
 }).catch(error=>{console.error(error);if(win)win.destroy();app.exit(1);});

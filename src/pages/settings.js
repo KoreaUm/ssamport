@@ -21,37 +21,10 @@ const MODEL_OPTIONS = {
   ],
 };
 
-const MENU_PAGE_OPTIONS = [
-  { key: 'students',         label: '학생 명단' },
-  { key: 'contacts',         label: '연락처 검색' },
-  { key: 'attendance',       label: '출석 관리' },
-  { key: 'daily_memo',       label: '학급 메모' },
-  { key: 'timetable',        label: '시간표 관리' },
-  { key: 'seating',          label: '자리 배치' },
-  { key: 'counseling',       label: '상담 일지' },
-  { key: 'observations',     label: '관찰 기록' },
-  { key: 'lessons',          label: '수업 지도' },
-  { key: 'assessments',      label: '수행평가' },
-  { key: 'submissions',      label: '제출물 관리' },
-  { key: 'statistics',       label: '통계와 출력' },
-  { key: 'ai_analysis',      label: 'AI 분석' },
-  { key: 'official_document',label: '공문서 작성' },
-  { key: 'meal',             label: '급식 메뉴' },
-  { key: 'school_calendar',  label: '학사 일정' },
-  { key: 'calculator',       label: '계산기' },
-  { key: 'lesson_materials', label: '수업자료제작' },
-  { key: 'todos',            label: '할일 목록' },
-  { key: 'sticky_notes',     label: '스티커 메모' },
-  { key: 'hwp_formatter',    label: '한글 자동 서식' },
-  { key: 'settings',         label: '설정' },
-];
-
-const DEFAULT_MENU_GROUPS = [
-  { key: 'class',    label: '학급',     items: ['students', 'contacts', 'attendance', 'daily_memo', 'timetable', 'seating'] },
-  { key: 'records',  label: '기록·평가', items: ['counseling', 'observations', 'lessons', 'ai_analysis', 'assessments', 'submissions', 'statistics'] },
-  { key: 'work',     label: '업무·문서', items: ['official_document', 'hwp_formatter', 'meal', 'school_calendar', 'calculator', 'lesson_materials', 'todos', 'sticky_notes'] },
-  { key: 'settings', label: '설정',     items: ['settings'] },
-];
+// 메뉴 화면 목록과 기본 묶음은 index.html(왼쪽 메뉴)과 한곳에서 정해 같이 쓴다.
+const MENU_PAGE_OPTIONS = (window.APP_MENU_DEFAULTS && window.APP_MENU_DEFAULTS.pages || []).map((item) => ({ key: item.key, label: item.label }));
+const DEFAULT_MENU_GROUPS = (window.APP_MENU_DEFAULTS && window.APP_MENU_DEFAULTS.groups || [{ key: 'settings', label: '설정', items: ['settings'] }])
+  .map((group) => ({ key: group.key, label: group.label, items: group.items.slice() }));
 
 const DEFAULT_SHORTCUTS = [
   { type: 'url', label: 'NEIS', value: 'https://neis.go.kr' },
@@ -624,7 +597,7 @@ async function init() {
         const providerSelect = document.getElementById('sp');
         if (providerSelect) {
           providerSelect.value = nextEngine;
-          renderModelSelect(nextEngine, MODEL_OPTIONS[nextEngine][0].value);
+          await fillAiSlot(nextEngine);
           syncKeyGuide(nextEngine);
         }
       }
@@ -729,7 +702,7 @@ async function init() {
     await api.setSetting('ai_external_consent_at', new Date().toISOString());
     currentAiEngine = provider;
     setAiEngineSelection(provider);
-    renderModelSelect(provider, MODEL_OPTIONS[provider][0].value);
+    await fillAiSlot(provider);
     await refreshAiStatus();
     toast(`${externalAiLabel(provider)} 외부 AI 설정을 저장했습니다. 민감정보 입력에 주의해 주세요.`, 'success');
   });
@@ -1289,8 +1262,11 @@ function sanitizeMenuConfig(groups) {
 
   getEffectiveMenuPageOptions().forEach((page) => {
     if (!used.has(page.key)) {
+      // 새로 생긴 화면은 기본 묶음 중 원래 자리로 넣고, 그 묶음이 없으면 마지막 묶음에 넣는다.
+      const home = DEFAULT_MENU_GROUPS.find((group) => group.items.includes(page.key));
+      const homeGroup = home && next.find((group) => group.key === home.key);
       if (!next.length) next.push({ key: 'group_0', label: '\uAE30\uD0C0', items: [] });
-      next[next.length - 1].items.push(page.key);
+      (homeGroup || next[next.length - 1]).items.push(page.key);
     }
   });
 
@@ -1495,6 +1471,15 @@ async function autoFetchComciganTimetableIfReady() {
 
 function usesFreeTextModel(provider) {
   return provider === 'openrouter';
+}
+
+// AI마다 따로 기억해 둔 키·모델을 입력칸에 채운다(다른 AI로 갔다 와도 다시 입력하지 않게).
+async function fillAiSlot(provider) {
+  let slots = null;
+  try { slots = api.getAiSlots ? await api.getAiSlots() : null; } catch (_) { slots = null; }
+  const key = document.getElementById('sk');
+  if (key) key.value = slots ? (slots.keys[provider] || '') : await api.getSetting('ai_api_key', '');
+  renderModelSelect(provider, (slots && slots.models[provider]) || MODEL_OPTIONS[provider][0].value);
 }
 
 function renderModelSelect(provider, selectedModel) {

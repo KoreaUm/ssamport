@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 // ── 할일 → Google Calendar / Tasks 동기화 헬퍼 ──────────────────────────
 // contextBridge로 노출된 window.api는 불변이라 렌더러(index.html)에서
@@ -166,6 +166,7 @@ contextBridge.exposeInMainWorld('nativeApi', {
   getSetting: (key, def) => ipcRenderer.invoke('get-setting', key, def),
   setSetting: (key, val) => ipcRenderer.invoke('set-setting', key, val),
   getAllSettings: () => ipcRenderer.invoke('get-all-settings'),
+  getAiSlots: () => ipcRenderer.invoke('get-ai-slots'),
   getAutoLaunch: () => ipcRenderer.invoke('get-auto-launch'),
   setAutoLaunch: (enable) => ipcRenderer.invoke('set-auto-launch', enable),
   switchUserDatabase: (uid, options) => ipcRenderer.invoke('switch-user-database', uid, options),
@@ -218,6 +219,13 @@ contextBridge.exposeInMainWorld('nativeApi', {
 
   // Observations
   getObservations: (f) => ipcRenderer.invoke('get-observations', f),
+  getReports: (f) => ipcRenderer.invoke('get-reports', f),
+  addReport: (d) => ipcRenderer.invoke('add-report', d),
+  updateReport: (id, d) => ipcRenderer.invoke('update-report', id, d),
+  deleteReport: (id) => ipcRenderer.invoke('delete-report', id),
+  reportExtractFile: (filePath) => ipcRenderer.invoke('report-extract-file', filePath),
+  // 끌어다 놓은 파일의 실제 경로(Electron 29+)
+  getPathForFile: (file) => { try { return webUtils.getPathForFile(file); } catch (_) { return ''; } },
   addObservation: (d) => ipcRenderer.invoke('add-observation', d),
   updateObservation: (id, d) => ipcRenderer.invoke('update-observation', id, d),
   deleteObservation: (id) => ipcRenderer.invoke('delete-observation', id),
@@ -378,6 +386,13 @@ contextBridge.exposeInMainWorld('nativeApi', {
   svSearchText: () => ipcRenderer.invoke('sv-search-text'),
   svSave: (job) => ipcRenderer.invoke('sv-save', job),
   svAiSummary: (payload) => ipcRenderer.invoke('sv-ai-summary', payload),
+  recordDraftGenerate: (payload) => ipcRenderer.invoke('record-draft-generate', payload),
+  recordDraftPreview: (payload) => ipcRenderer.invoke('record-draft-preview', payload),
+  recordDraftEngine: () => ipcRenderer.invoke('record-draft-engine'),
+  recordDraftBatchList: () => ipcRenderer.invoke('record-draft-batch-list'),
+  recordDraftBatchCreate: (d) => ipcRenderer.invoke('record-draft-batch-create', d),
+  recordDraftBatchCheck: (id) => ipcRenderer.invoke('record-draft-batch-check', id),
+  recordDraftBatchCancel: (id) => ipcRenderer.invoke('record-draft-batch-cancel', id),
   svAiEngine: () => ipcRenderer.invoke('sv-ai-engine'),
   onSvAiProgress: (callback) => {
     const handler = (_event, msg) => callback(msg);

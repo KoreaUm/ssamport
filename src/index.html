@@ -199,7 +199,7 @@
   var _usagePageStartTime = null;
   var _usageCurrentPage = null;
   var USAGE_TRACK_PAGES = ['students','attendance','daily_memo','timetable','counseling',
-    'observations','lessons','assessments','submissions','statistics','ai_analysis','record_check',
+    'observations','lessons','assessments','submissions','statistics','ai_analysis','student_reports','record_draft','record_check',
     'todos','official_document','lesson_materials','school_calendar','meal'];
 
   function _usageSaveEntry(page, durationSec) {
@@ -207,14 +207,17 @@
     if (durationSec < 3) return; // 3초 미만은 무시 (실수로 잠깐 누른 것)
     var now = new Date();
     var ym = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0');
-    var key = 'usage_' + ym;
+    // 화면을 옮길 때마다 긴 기록 목록을 통째로 다시 쓰지 않도록, 달마다 화면별 횟수·시간 합계만 둔다.
+    var key = 'usage_summary_' + ym;
     api.getSetting(key, '').then(function (raw) {
-      var arr = [];
-      try { if (raw) arr = JSON.parse(raw); } catch (_) {}
-      arr.push({ page: page, durationSec: Math.round(durationSec), date: now.toISOString().slice(0, 10) });
-      // 최대 5000건 유지
-      if (arr.length > 5000) arr = arr.slice(arr.length - 5000);
-      api.setSetting(key, JSON.stringify(arr)).catch(function () {});
+      var summary = {};
+      try { if (raw) summary = JSON.parse(raw) || {}; } catch (_) {}
+      var entry = summary[page] || { count: 0, seconds: 0, last: '' };
+      entry.count += 1;
+      entry.seconds += Math.round(durationSec);
+      entry.last = now.toISOString().slice(0, 10);
+      summary[page] = entry;
+      api.setSetting(key, JSON.stringify(summary)).catch(function () {});
     }).catch(function () {});
   }
 
@@ -668,6 +671,8 @@
     { key: "submissions", label: "제출물 관리" },
     { key: "statistics", label: "통계와 출력" },
     { key: "ai_analysis", label: "AI 분석" },
+    { key: "student_reports", label: "학생 보고서" },
+    { key: "record_draft", label: "생기부 작성" },
     { key: "record_check", label: "생기부 점검" },
     { key: "meal", label: "급식 메뉴" },
     { key: "school_calendar", label: "학사 일정" },
@@ -681,16 +686,50 @@
   ];
   var ADMIN_MENU_PAGE = { key: "user_management", label: "회원 관리" };
 
+  // 왼쪽 메뉴 기본 묶음. 선생님이 "무엇을 하려는지" 기준으로 나눈다.
+  // sections: 펼침 목록 안에서 소제목으로 한 번 더 나누는 기준 (묶음 이름 → 화면 → 소제목)
   var DEFAULT_MENU_GROUPS = [
-    { key: "class",   label: "학급",     items: ["students", "contacts", "attendance", "daily_memo", "timetable", "seating"] },
-    { key: "records", label: "기록·평가", items: ["counseling", "observations", "lessons", "ai_analysis", "record_check", "assessments", "submissions", "statistics"] },
-    { key: "work",    label: "업무·문서", items: ["official_document", "hwp_formatter", "meal", "school_calendar", "calculator", "lesson_materials", "todos", "sticky_notes"] },
-    { key: "settings", label: "설정",    items: ["settings"] }
+    { key: "class",   label: "학급",       items: ["students", "attendance", "seating", "daily_memo", "contacts"] },
+    { key: "teach",   label: "수업·평가",  items: ["timetable", "lessons", "lesson_materials", "assessments", "submissions", "statistics"] },
+    { key: "records", label: "기록·생기부", items: ["counseling", "observations", "student_reports", "ai_analysis", "record_draft", "record_check"] },
+    { key: "work",    label: "업무",       items: ["official_document", "hwp_formatter", "todos", "school_calendar", "meal", "sticky_notes", "calculator"] },
+    { key: "settings", label: "설정",      items: ["settings"] }
   ];
+  var MENU_SECTIONS = {
+    teach: { timetable: "수업", lessons: "수업", lesson_materials: "수업", assessments: "평가", submissions: "평가", statistics: "평가" },
+    records: { counseling: "학생 기록", observations: "학생 기록", student_reports: "학생 기록", ai_analysis: "학생 기록", record_draft: "생활기록부", record_check: "생활기록부" },
+    work: { official_document: "문서", hwp_formatter: "문서", todos: "일정", school_calendar: "일정", meal: "일정", sticky_notes: "도구", calculator: "도구" }
+  };
+  // 메뉴 이름만으로 헷갈리기 쉬워 펼침 목록에 함께 보여 주는 한 줄 설명
+  var MENU_PAGE_HINTS = {
+    students: "학생 기본 정보 등록", contacts: "연락처 찾아 복사", attendance: "날짜별 출결 기록",
+    daily_memo: "날짜별 학급 운영 메모", timetable: "내 시간표 입력·확인", seating: "좌석표 만들기·저장",
+    counseling: "상담 내용과 후속 조치", observations: "생활·수업 속 행동 관찰", lessons: "수업 운영 기록",
+    assessments: "평가 항목과 점수", submissions: "과제 제출 여부 확인", statistics: "기록 요약·인쇄",
+    ai_analysis: "쌓인 기록을 AI로 요약", student_reports: "학생이 낸 보고서 모아 두기",
+    record_draft: "근거로 생기부 문장 쓰기", record_check: "기재요령에 맞는지 점검",
+    meal: "날짜별 급식 식단", school_calendar: "NEIS 학사 일정", calculator: "간단한 계산",
+    lesson_materials: "AI 수업자료 프롬프트 만들기", official_document: "공문·품의 작성 돕기",
+    todos: "할 일과 기한 관리", sticky_notes: "색깔별 짧은 메모", hwp_formatter: "글을 한글 공문 서식으로",
+    settings: "학교·계정·메뉴·AI·백업", user_management: "사용자와 공지 관리"
+  };
+  // 예전 기본 묶음 그대로 저장해 둔 사용자는 새 기본 묶음으로 옮긴다 (직접 바꾼 묶음은 건드리지 않는다).
+  var PREVIOUS_DEFAULT_MENU_SIGNATURES = [
+    "class:students,contacts,attendance,daily_memo,timetable,seating|records:counseling,observations,lessons,ai_analysis,assessments,submissions,statistics|work:official_document,hwp_formatter,meal,school_calendar,calculator,lesson_materials,todos,sticky_notes|settings:settings",
+    "class:students,contacts,attendance,daily_memo,timetable,seating|records:counseling,observations,lessons,ai_analysis,record_check,assessments,submissions,statistics|work:official_document,hwp_formatter,meal,school_calendar,calculator,lesson_materials,todos,sticky_notes|settings:settings",
+    "class:students,contacts,attendance,daily_memo,timetable,seating|records:counseling,observations,lessons,ai_analysis,student_reports,record_draft,record_check,assessments,submissions,statistics|work:official_document,hwp_formatter,meal,school_calendar,calculator,lesson_materials,todos,sticky_notes|settings:settings"
+  ];
+  function menuGroupsSignature(groups) {
+    return groups.map(function (group) {
+      return group.key + ":" + (group.items || []).filter(function (key) { return key !== "user_management"; }).join(",");
+    }).join("|");
+  }
+  window.APP_MENU_DEFAULTS = { pages: MENU_PAGE_OPTIONS, groups: DEFAULT_MENU_GROUPS };
 
   var MENU_GROUP_ICONS = {
     class: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z"/><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6"/><path d="M16 8.5a2.5 2.5 0 1 0 0-5"/><path d="M15 14.2c2.6.4 4.5 2.7 5 5.8"/></svg>',
     records: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4h10a2 2 0 0 1 2 2v13.5a.5.5 0 0 1-.7.46L14 18l-3.3 1.96a.5.5 0 0 1-.7-.46V6"/><path d="M6 4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2"/><path d="M9 9h6M9 12.5h4"/></svg>',
+    teach: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4.5" width="17" height="11" rx="1.5"/><path d="M8 20h8M12 15.5V20"/><path d="m8 11 2.5-2.5L13 11l3-3"/></svg>',
     work: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 8h14a1 1 0 0 1 1 1v9a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V9a1 1 0 0 1 1-1Z"/><path d="M9 8V6a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2"/></svg>',
     settings: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z"/><path d="M19.4 13.5a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.04 1.56V20a2 2 0 1 1-4 0v-.09A1.7 1.7 0 0 0 9 18.35a1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.64 14 1.7 1.7 0 0 0 3.09 13H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.6 8.5a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.14a1.7 1.7 0 0 0 1.04-1.56V2.5a2 2 0 1 1 4 0v.09c0 .69.41 1.32 1.04 1.56.6.25 1.3.12 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.4 8.5c.25.6.87 1 1.56 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.56 1Z"/></svg>',
     home: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 11 12 4.5l7.5 6.5"/><path d="M6.5 9.5V18a1.5 1.5 0 0 0 1.5 1.5h8a1.5 1.5 0 0 0 1.5-1.5V9.5"/></svg>',
@@ -751,6 +790,8 @@
         submissions: "제출물 과제 제출 확인",
         statistics: "통계 출력 인쇄 보고서",
         ai_analysis: "AI 분석 인공지능 추출",
+        student_reports: "학생 보고서 과제 제출 수행평가 산출물 PDF 사진 OCR 글자 인식 한글 hwpx 워드 docx 탐구 보고서",
+        record_draft: "생기부 생활기록부 학생부 세특 작성 초안 AI 자동 생성 문장 만들기 근거 관찰 수행평가 특성 문체",
         record_check: "생기부 생활기록부 학생부 세특 세부능력 특기사항 창체 행특 종합의견 기재요령 글자수 바이트 점검 금지어",
         meal: "급식 식단 메뉴 밥",
         school_calendar: "캘린더 일정 행사 학사일정",
@@ -865,8 +906,6 @@
     return next;
   }
 
-  var MENU_LAYOUT_VERSION = "v2"; // DEFAULT_MENU_GROUPS 바뀔 때 올려서 저장된 구버전 자동 초기화
-
   function parseMenuGroups(raw) {
     if (!raw) return ensureAdminMenuAccess(DEFAULT_MENU_GROUPS);
     try {
@@ -877,7 +916,8 @@
       var hasOldTools = parsed.some(function(g) { return g.key === "tools" && Array.isArray(g.items) && g.items.length >= 5; });
       // 구버전 6그룹 레이아웃 감지("evaluation"/"admin"/"utility" 그룹 존재) → 신규 4그룹 기본값으로 리셋
       var hasOldSixGroup = parsed.some(function(g) { return g.key === "evaluation" || g.key === "admin" || g.key === "utility"; });
-      if (hasOldTools || hasOldSixGroup) {
+      var wasPreviousDefault = PREVIOUS_DEFAULT_MENU_SIGNATURES.indexOf(menuGroupsSignature(parsed)) >= 0;
+      if (hasOldTools || hasOldSixGroup || wasPreviousDefault) {
         api.setSetting("menu_groups_config", ""); // 저장 초기화
         return ensureAdminMenuAccess(DEFAULT_MENU_GROUPS);
       }
@@ -2530,6 +2570,7 @@
     button.className = "rail-btn";
     button.type = "button";
     button.setAttribute("data-group-key", groupKey);
+    button.title = label;
     button.innerHTML = icon;
     var labelText = document.createElement("span");
     labelText.textContent = label;
@@ -2538,25 +2579,54 @@
     return button;
   }
 
-  function closeMenuFlyout() {
+  function closeMenuFlyout(restoreFocus) {
+    var openButton = document.querySelector(".rail-btn.open");
     openFlyoutKey = "";
     document.getElementById("menu-flyout").hidden = true;
-    document.querySelectorAll(".rail-btn").forEach(function (button) { button.classList.remove("open"); });
+    document.querySelectorAll(".rail-btn").forEach(function (button) {
+      button.classList.remove("open");
+      if (button.hasAttribute("aria-expanded")) button.setAttribute("aria-expanded", "false");
+    });
+    if (restoreFocus && openButton) openButton.focus();
   }
 
-  function openMenuFlyout(group, railButton) {
+  function openMenuFlyout(group, railButton, focusFirst) {
     closeMenuFlyout();
     var flyout = document.getElementById("menu-flyout");
     flyout.innerHTML = "";
+    var title = document.createElement("div");
+    title.className = "flyout-title";
+    title.textContent = group.label;
+    flyout.appendChild(title);
+    var sections = MENU_SECTIONS[group.key] || {};
+    var lastSection = "";
     group.items.forEach(function (itemKey) {
       var item = findMenuPage(itemKey);
       if (!item) return;
+      // 사용자가 묶음을 바꿨어도 원래 소제목이 있는 화면은 소제목 아래에 모아 보여 준다.
+      var section = sections[itemKey] || "";
+      if (section && section !== lastSection) {
+        var heading = document.createElement("div");
+        heading.className = "flyout-section";
+        heading.textContent = section;
+        flyout.appendChild(heading);
+      }
+      lastSection = section || lastSection;
       var button = document.createElement("button");
       button.className = "tab-link" + (itemKey === currentPage ? " active" : "");
       button.type = "button";
       button.setAttribute("data-key", item.key);
       if (itemKey === currentPage) button.setAttribute("aria-current", "page");
-      button.textContent = item.label;
+      var name = document.createElement("span");
+      name.className = "tab-link-name";
+      name.textContent = item.label;
+      button.appendChild(name);
+      if (MENU_PAGE_HINTS[item.key]) {
+        var hint = document.createElement("span");
+        hint.className = "tab-link-hint";
+        hint.textContent = MENU_PAGE_HINTS[item.key];
+        button.appendChild(hint);
+      }
       button.addEventListener("click", function () {
         closeMenuFlyout();
         navigateTo(item.key);
@@ -2566,17 +2636,45 @@
     flyout.hidden = false;
     openFlyoutKey = group.key;
     railButton.classList.add("open");
+    railButton.setAttribute("aria-expanded", "true");
     // 누른 묶음 옆에 붙이되 화면 아래로 넘치지 않게 한다.
     var rect = railButton.getBoundingClientRect();
     flyout.style.top = Math.max(8, Math.min(rect.top, window.innerHeight - flyout.offsetHeight - 8)) + "px";
     flyout.style.left = (rect.right + 14) + "px";
+    if (focusFirst) {
+      var target = flyout.querySelector(".tab-link.active") || flyout.querySelector(".tab-link");
+      if (target) target.focus();
+    }
   }
 
+  // 목록이 열린 상태에서 다른 묶음 위로 마우스를 옮기면 그 묶음 목록으로 바로 바뀐다.
+  document.getElementById("page-tabs").addEventListener("mouseover", function (event) {
+    if (!openFlyoutKey) return;
+    var button = event.target.closest(".rail-btn");
+    if (!button || button.classList.contains("open")) return;
+    var group = menuGroups.find(function (g) { return g.key === button.getAttribute("data-group-key"); });
+    if (group && group.items.length > 1) openMenuFlyout(group, button, false);
+  });
+
+  // 키보드로도 목록을 오르내리며 고를 수 있게 한다.
+  document.getElementById("menu-flyout").addEventListener("keydown", function (event) {
+    var links = Array.prototype.slice.call(this.querySelectorAll(".tab-link"));
+    var index = links.indexOf(document.activeElement);
+    var next = -1;
+    if (event.key === "ArrowDown") next = (index + 1) % links.length;
+    else if (event.key === "ArrowUp") next = (index - 1 + links.length) % links.length;
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = links.length - 1;
+    if (next < 0 || !links.length) return;
+    event.preventDefault();
+    links[next].focus();
+  });
+
   document.addEventListener("click", function (event) {
-    if (!event.target.closest("#menu-flyout, .rail-btn")) closeMenuFlyout();
+    if (!event.target.closest("#menu-flyout, .rail-btn, .crumb-group")) closeMenuFlyout();
   }, true);
   document.addEventListener("keydown", function (event) {
-    if (event.key === "Escape") closeMenuFlyout();
+    if (event.key === "Escape" && openFlyoutKey) closeMenuFlyout(true);
   });
 
   function buildTopTabs() {
@@ -2591,7 +2689,7 @@
     nav.appendChild(home);
     menuGroups.forEach(function (group) {
       if (!group.items.length) return;
-      nav.appendChild(makeRailButton(group.key, group.label, MENU_GROUP_ICONS[group.key] || MENU_GROUP_ICONS.custom, function (event) {
+      var railButton = makeRailButton(group.key, group.label, MENU_GROUP_ICONS[group.key] || MENU_GROUP_ICONS.custom, function (event) {
         // 화면이 하나뿐인 묶음(예: 설정)은 목록 없이 바로 연다.
         if (group.items.length === 1) {
           closeMenuFlyout();
@@ -2599,9 +2697,15 @@
         } else if (openFlyoutKey === group.key) {
           closeMenuFlyout();
         } else {
-          openMenuFlyout(group, event.currentTarget);
+          // 키보드(Enter/Space)로 열었을 때는 목록 첫 화면에 바로 초점을 준다.
+          openMenuFlyout(group, event.currentTarget, event.detail === 0);
         }
-      }));
+      });
+      if (group.items.length > 1) {
+        railButton.setAttribute("aria-haspopup", "true");
+        railButton.setAttribute("aria-expanded", "false");
+      }
+      nav.appendChild(railButton);
     });
     syncActiveTabs();
   }
@@ -2611,7 +2715,45 @@
     document.querySelectorAll(".rail-btn").forEach(function (button) {
       var active = group ? button.getAttribute("data-group-key") === group.key : (currentPage === "dashboard" && button.id === "home-btn");
       button.classList.toggle("active", active);
+      if (active) button.setAttribute("aria-current", "true");
+      else button.removeAttribute("aria-current");
     });
+    renderLocation(group);
+  }
+
+  // 상단 왼쪽에 "묶음 › 화면"을 보여 주어 지금 어디에 있는지 알 수 있게 한다.
+  // 묶음 이름을 누르면 같은 묶음의 다른 화면 목록이 열린다.
+  function renderLocation(group) {
+    var slot = document.getElementById("topbar-left");
+    if (!slot) return;
+    slot.innerHTML = "";
+    var page = findMenuPage(currentPage);
+    if (!group || !page || group.items.length < 2) return;
+    var crumb = document.createElement("div");
+    crumb.className = "topbar-crumb";
+    var groupBtn = document.createElement("button");
+    groupBtn.type = "button";
+    groupBtn.className = "crumb-group";
+    groupBtn.textContent = group.label;
+    groupBtn.title = group.label + " 메뉴 열기";
+    groupBtn.addEventListener("click", function (event) {
+      event.stopPropagation();
+      var railButton = document.querySelector('.rail-btn[data-group-key="' + group.key + '"]');
+      if (!railButton) return;
+      if (openFlyoutKey === group.key) closeMenuFlyout();
+      else openMenuFlyout(group, railButton, event.detail === 0);
+    });
+    var sep = document.createElement("span");
+    sep.className = "crumb-sep";
+    sep.setAttribute("aria-hidden", "true");
+    sep.textContent = "›";
+    var current = document.createElement("span");
+    current.className = "crumb-page";
+    current.textContent = page.label;
+    crumb.appendChild(groupBtn);
+    crumb.appendChild(sep);
+    crumb.appendChild(current);
+    slot.appendChild(crumb);
   }
 
   function loadPage(key) {
@@ -3141,7 +3283,17 @@
           var isExt = AI_ENGINE_OPTIONS.find(function (o) { return o.value === radio.value; })?.external;
           externalSection.style.display = isExt ? 'flex' : 'none';
           // 외부 AI는 엔진 선택이 곧 제공업체이므로 모델 목록도 함께 바뀐다.
-          if (isExt) updateModelOptions(radio.value);
+          if (isExt) {
+            updateModelOptions(radio.value);
+            // AI마다 따로 기억해 둔 키·모델을 채운다(다른 AI로 갔다 와도 다시 입력하지 않게).
+            var picked = radio.value;
+            (api.getAiSlots ? api.getAiSlots() : Promise.resolve(null)).then(function (slots) {
+              if (!slots || !radio.checked) return;
+              keyInput.value = slots.keys[picked] || '';
+              var m = slots.models[picked];
+              if (m) { if (usesFreeTextModel(picked)) modelTextInput.value = m; else modelSelect.value = m; }
+            }).catch(function () {});
+          }
           renderEngineList(radio.value);
         });
       });
@@ -3985,6 +4137,8 @@
       initAiSettingsPanel();
       updateDate();
       setInterval(updateDate, 60000);
+      // 로그인 확인(네트워크)을 기다리지 않고 왼쪽 메뉴부터 그려 둔다. 로그인 뒤 관리자 메뉴 등은 다시 맞춘다.
+      window.reloadTopNavigation().catch(function () {});
       return initAuthGate();
     })
     .then(function () {

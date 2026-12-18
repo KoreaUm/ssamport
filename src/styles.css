@@ -226,7 +226,7 @@ input[type="checkbox"]:disabled { opacity: .45; }
 #menu-flyout {
   position: fixed;
   z-index: 6400;
-  width: 196px;
+  width: 248px;
   max-height: calc(100vh - 16px);
   overflow-y: auto;
   padding: 8px;
@@ -250,8 +250,50 @@ input[type="checkbox"]:disabled { opacity: .45; }
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.tab-link:hover { background: var(--hover); }
-.tab-link.active { background: var(--accent-l); color: var(--accent-d); font-weight: 600; }
+.tab-link:hover, .tab-link:focus-visible { background: var(--hover); outline: none; }
+.tab-link.active { background: var(--accent-l); color: var(--accent-d); }
+.tab-link-name { display: block; overflow: hidden; text-overflow: ellipsis; }
+.tab-link.active .tab-link-name { font-weight: 600; }
+.tab-link-hint {
+  display: block;
+  margin-top: 1px;
+  font-size: 12px;
+  color: var(--text3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tab-link.active .tab-link-hint { color: var(--accent-d); opacity: .75; }
+.flyout-title {
+  padding: 6px 12px 8px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text2);
+}
+.flyout-section {
+  padding: 10px 12px 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text3);
+}
+.flyout-title + .flyout-section { padding-top: 2px; }
+.rail-btn:focus-visible { outline: none; }
+.rail-btn:focus-visible svg { box-shadow: 0 0 0 2px var(--accent); }
+
+/* ── 상단 왼쪽: 지금 있는 곳 ───────────────────────────── */
+.topbar-crumb { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 14px; color: var(--text2); }
+.crumb-group {
+  -webkit-app-region: no-drag;
+  border: none;
+  background: transparent;
+  color: var(--text2);
+  font-size: 14px;
+  padding: 4px 8px;
+  margin-left: -8px;
+  border-radius: 8px;
+}
+.crumb-group:hover, .crumb-group:focus-visible { background: var(--hover-md); color: var(--text); outline: none; }
+.crumb-sep { color: var(--text3); }
+.crumb-page { color: var(--text); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* ── 상단 막대 ────────────────────────────────────────── */
 #topbar {
@@ -811,8 +853,7 @@ tbody tr:hover { background: var(--hover); }
   80% { transform: translateX(3px); }
 }
 /* 단추·메뉴 글자는 끌거나 Ctrl+A를 눌러도 선택되지 않게 한다 */
-button, .btn, .rail-btn, .tab-btn, .tab-link, .seg, .modal-close, #page-tabs, #titlebar-btns, label { -webkit-user-select: none; user-select: none; }
-.auth-locked #app-layout {
+button, .btn, .rail-btn, .tab-btn, .tab-link, .seg, .modal-close, #page-tabs, #titlebar-btns, label { -webkit-user-select: none; user-select: none; }.auth-locked #app-layout {
   filter: blur(3px);
   pointer-events: none;
   user-select: none;

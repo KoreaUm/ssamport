@@ -640,3 +640,196 @@ test('record checker page is registered and loads its rules before pages', () =>
   assert.match(index, /key: "record_check", label: "생기부 점검"/);
   assert.match(read('src/pages/record_check.js'), /window\.registerPage\('record_check'/);
 });
+
+test('record draft prompt keeps evidence ids and parses answers into sentences with valid evidence only', () => {
+  const D = require(path.join(root, 'src/record_draft.js'));
+  const p = D.buildPrompt({ area: 'subject', subject: '수학', evidence: [{ id: 'E1', kind: '관찰 기록', date: '2026-04-12', text: '꼭짓점 이동을 모둠원에게 설명함' }], traits: ['탐구심 강함'], targetBytes: 1200, maxChars: 500 });
+  assert.match(p.user, /\[E1 · 관찰 기록 · 2026-04-12\] 꼭짓점 이동/);
+  assert.match(p.user, /\[T1\] 탐구심 강함/);
+  assert.match(p.system, /근거에 있는 사실만/);
+  assert.match(p.system, /1080~1320바이트에 맞춥니다/);
+  assert.match(p.system, /1500바이트는 절대 넘지/);
+  const parsed = D.parseResult('```json\n{"sentences":[{"text":"학생A는 꼭짓점 이동을 설명함","evidence":["E1","E9"]},{"text":"탐구심이 강함.","evidence":[]}]}\n```', ['E1', 'T1']);
+  assert.equal(parsed.structured, true);
+  assert.deepEqual(parsed.sentences, [{ text: '꼭짓점 이동을 설명함.', evidence: ['E1'] }, { text: '탐구심이 강함.', evidence: [] }]);
+  assert.equal(D.parseResult('수업에 성실히 참여함. 발표를 주도함.', ['E1']).sentences.length, 2);
+});
+
+test('record draft request is masked on this PC before any AI call', () => {
+  const main = read('main.js');
+  const src = section(main, '// 클라우드로 보낼 때 가릴 학생 명단', '// 학생 식별정보를 클라우드로')
+    + section(main, 'function buildRecordDraftRequest', "ipcMain.handle('record-draft-preview'");
+  const db = { getStudents: () => [{ id: 1, number: 5, name: '김민준', phone: '010-1234-5678' }, { id: 2, number: 6, name: '박서연' }], getCareerRecords: () => [] };
+  const build = new Function('db', 'aiPrivacy', 'recordDraft', src + '\nreturn buildRecordDraftRequest;')(db, require(path.join(root, 'src/ai_privacy.js')), require(path.join(root, 'src/record_draft.js')));
+  const { prompt, refs } = build({
+    subject: '수학', memo: '민준이가 3학년 1반 5번 서연이와 함께 발표함',
+    evidence: [{ ref: 'ob:7', kind: '관찰 기록', date: '2026-04-12', text: '김민준 학생이 박서연에게 그래프를 설명함 (010-1234-5678)' }],
+    traits: ['성실함'], style: '김 민 준 학생은 성실함.'
+  });
+  const sent = prompt.system + prompt.user;
+  for (const bad of ['김민준', '민준', '박서연', '서연', '010-1234-5678', '5번', '1반']) assert(!sent.includes(bad), `${bad} leaked: ${prompt.user}`);
+  assert.deepEqual(refs, { E1: 'ob:7', M1: 'memo', T1: 'trait:성실함' });
+});
+
+test('record draft page is registered after its rules and offers confirmation before copy', () => {
+  assert.match(index, /key: "record_draft", label: "생기부 작성"/);
+  const page = read('src/pages/record_draft.js');
+  assert.match(page, /window\.registerPage\('record_draft'/);
+  assert.match(page, /copyBtn\.disabled=blocked/);
+  assert.match(read('preload.js'), /recordDraftGenerate: \(payload\) => ipcRenderer\.invoke\('record-draft-generate'/);
+});
+
+test('AI responses are decoded after joining bytes so Korean split across chunks is not garbled', () => {
+  const main = read('main.js');
+  assert.doesNotMatch(main, /(?:data|raw) \+= chunk/);
+  const { EventEmitter } = require('node:events');
+  const src = section(main, 'function httpsPostJson(', '\n// httpsPostJson과 동일한 이유로');
+  const bytes = Buffer.from('{"text":"긍정적으로 성장함"}', 'utf8');
+  const cut = bytes.indexOf(Buffer.from('으', 'utf8')) + 1; // '으' 가운데에서 자른다
+  const electronNet = { request: () => { const req = new EventEmitter(); req.setHeader = () => {}; req.write = () => {};
+    req.end = () => { const res = new EventEmitter(); res.statusCode = 200; req.emit('response', res); res.emit('data', bytes.subarray(0, cut)); res.emit('data', bytes.subarray(cut)); res.emit('end'); }; return req; } };
+  const post = new Function('electronNet', src + '\nreturn httpsPostJson;')(electronNet);
+  return post('https://example.test/x', undefined, {}, '{}').then(r => assert.equal(JSON.parse(r.data).text, '긍정적으로 성장함'));
+});
+
+test('student reports are stored per student and removed with the student', () => {
+  const db=database();
+  try {
+    const a=db.addStudent({number:1,name:'가상학생',class_group:'2학년 1반'});
+    const b=db.addStudent({number:2,name:'다른학생',class_group:'2학년 1반'});
+    const id=db.addReport({student_id:a,subject:'수학',title:'탐구',date:'2026-05-01',source_type:'pdf',file_name:'x.pdf',content:'본문',teacher_note:'메모'});
+    db.addReport({student_id:b,subject:'국어',content:'다른 본문'});
+    assert.equal(db.getReports({student_id:a}).length,1);
+    assert.equal(db.getReports({subject:'국어'})[0].name,'다른학생');
+    db.updateReport(id,{student_id:a,subject:'수학',title:'고친 제목',date:'2026-05-02',content:'새 본문',teacher_note:''});
+    assert.equal(db.getReports({student_id:a})[0].title,'고친 제목');
+    assert.throws(()=>db.addReport({content:'학생 없음'}));
+    db.deleteStudent(b);
+    assert.equal(db.getReports({}).length,1);
+  } finally { db.close?.(); }
+});
+
+test('report extraction reads Word/HWPX text and matches students by file name', () => {
+  const rx=require(path.join(root,'src/report_extract.js'));
+  assert.equal(rx.xmlToText('<w:p><w:r><w:t>첫 문단 &amp; 기호</w:t></w:r></w:p><w:p><w:r><w:t>둘째</w:t></w:r></w:p>','w:p'),'첫 문단 & 기호\n둘째\n');
+  assert.equal(rx.tidy(rx.xmlToText('<hp:p><hp:run><hp:t>한글  문서</hp:t></hp:run></hp:p>\n\n\n<hp:p><hp:t>끝</hp:t></hp:p>','hp:p')),'한글 문서\n\n끝');
+  const students=[{id:1,number:5,name:'김민준'},{id:2,number:7,name:'박서연'},{id:3,number:9,name:'김민준'},{id:4,number:12,name:'이하늘'}];
+  assert.equal(rx.matchStudentByFileName('박서연 보고서.pdf',students).id,2);
+  assert.equal(rx.matchStudentByFileName('20305_김민준.hwpx',students).id,1);
+  assert.equal(rx.matchStudentByFileName('9번 김민준.jpg',students).id,3);
+  assert.equal(rx.matchStudentByFileName('김민준.jpg',students),null);
+  assert.equal(rx.matchStudentByFileName('12번_보고서.docx',students).id,4);
+  assert.equal(rx.matchStudentByFileName('탐구보고서.pdf',students),null);
+  assert.equal(rx.matchStudentByFileName('7번_박서연.pdf'.normalize('NFD'),students).id,2);
+});
+
+test('report page is registered and record draft flags sentences copied from a report', () => {
+  assert.match(index,/"student_reports"/);
+  assert.match(index,/key: "student_reports", label: "학생 보고서"/);
+  const page=read('src/pages/record_draft.js');
+  const copiedFrom=new Function(section(page,'function copiedFrom(','\n// ── 오른쪽')+'\nreturn copiedFrom;')();
+  const ev=[{report:'나는 분수대 물줄기를 이차함수로 모델링하여 꼭짓점을 구하였다'}];
+  assert.equal(copiedFrom('분수대 물줄기를 이차함수로 모델링하여 꼭짓점을 구함.',ev),true);
+  assert.equal(copiedFrom('실생활 현상을 함수로 해석하는 탐구를 수행함.',ev),false);
+  assert.match(read('src/record_draft.js'),/학생의 문장을 그대로 옮기거나/);
+});
+
+test('batch drafting stops on errors that waiting cannot fix (spending cap, bad key)', () => {
+  const page=read('src/pages/record_draft.js');
+  const FATAL=new Function(section(page,'const FATAL=','\n')+'\nreturn FATAL;')();
+  assert.match('Gemini 월 지출 한도에 도달했습니다. Google AI Studio…',FATAL);
+  assert.match('Claude API 키가 올바르지 않습니다. 설정 → AI에서 키를 다시 붙여 넣어 주세요.',FATAL);
+  assert.doesNotMatch('Gemini 무료 한도 초과입니다. 설정에서 모델을 바꿔보세요.',FATAL);
+  assert.match(read('main.js'),/spending cap\|spend cap/);
+});
+
+test('each external AI keeps its own key and model when switching providers', () => {
+  const store={ai_engine:'claude',ai_provider:'claude',ai_api_key:'sk-ant-old',ai_model:'claude-haiku-4-5'};
+  const db={getSetting:(k,d)=>store[k]??d,setSetting:(k,v)=>{store[k]=String(v);return true;}};
+  const src=section(read('main.js'),'const EXTERNAL_AI_PROVIDERS','\nipcMain.handle(\'set-setting\'');
+  const {set,keyFor}=new Function('db',src+'\nreturn {set:setSettingWithAiSlots,keyFor:aiKeyFor};')(db);
+  set('ai_engine','gemini');set('ai_provider','gemini');
+  assert.equal(store.ai_api_key,'');
+  set('ai_api_key','AIza-gem');set('ai_model','gemini-2.5-flash');
+  set('ai_engine','claude');set('ai_provider','claude');
+  assert.equal(store.ai_api_key,'sk-ant-old');assert.equal(store.ai_model,'claude-haiku-4-5');
+  set('ai_engine','gemini');
+  assert.equal(store.ai_api_key,'AIza-gem');assert.equal(store.ai_model,'gemini-2.5-flash');
+  set('ai_engine','local_lite');
+  assert.equal(store.ai_api_key,'AIza-gem');
+  assert.equal(keyFor('claude'),'sk-ant-old');
+  set('ai_engine','claude');set('ai_api_key','');
+  assert.equal(keyFor('claude'),'');assert.equal(JSON.parse(store.ai_api_keys).gemini,'AIza-gem');
+});
+
+test('batch API requests and responses are built and read for Gemini and Claude', () => {
+  const rb=require(path.join(root,'src/record_batch.js'));
+  const items=[{cid:'s0',system:'지침',user:'근거1'},{cid:'s1',system:'지침',user:'근거2'}];
+  const g=rb.buildCreate('gemini','gemini-2.5-flash',items,'x');
+  assert.match(g.url,/models\/gemini-2\.5-flash:batchGenerateContent$/);
+  const req=g.body.batch.inputConfig.requests.requests;
+  assert.equal(req.length,2);assert.equal(req[1].metadata.key,'s1');
+  assert.equal(req[0].request.systemInstruction.parts[0].text,'지침');
+  assert.equal(req[0].request.generationConfig.thinkingConfig.thinkingBudget,0);
+  const c=rb.buildCreate('claude','claude-haiku-4-5',items,'x');
+  assert.equal(c.body.requests[0].custom_id,'s0');assert.equal(c.body.requests[0].params.system,'지침');
+  assert.equal(rb.parseCreate('gemini',{name:'batches/abc'}),'batches/abc');
+  assert.equal(rb.parseCreate('claude',{id:'msgbatch_1'}),'msgbatch_1');
+  assert.equal(rb.parseStatus('gemini',{name:'batches/abc',metadata:{state:'JOB_STATE_RUNNING'}}).state,'running');
+  assert.equal(rb.parseStatus('gemini',{metadata:{state:'JOB_STATE_EXPIRED'},done:true}).state,'failed');
+  const resp=t=>({candidates:[{content:{parts:[{text:t}]}}]});
+  for (const shape of [{response:{inlinedResponses:{inlinedResponses:[]}}},{response:{output:{inlinedResponses:{inlinedResponses:[]}}}}]) {
+    const list=shape.response.inlinedResponses?shape.response.inlinedResponses.inlinedResponses:shape.response.output.inlinedResponses.inlinedResponses;
+    list.push({response:resp('{"a":1}'),metadata:{key:'s1'}},{error:{message:'bad'}});
+    const st=rb.parseStatus('gemini',{done:true,metadata:{state:'JOB_STATE_SUCCEEDED'},...shape});
+    assert.equal(st.state,'done');
+    const out=rb.parseResults('gemini',st.inline,items);
+    assert.deepEqual(out[0],{cid:'s1',text:'{"a":1}'});assert.equal(out[1].cid,'s1'===out[0].cid?'s1':'s0');
+    assert.match(out[1].error,/bad/);
+  }
+  assert.deepEqual(rb.parseResults('gemini',[{response:resp('x')}],items)[0],{cid:'s0',text:'x'});
+  assert.equal(rb.parseStatus('claude',{processing_status:'in_progress',request_counts:{processing:2}}).state,'running');
+  const done=rb.parseStatus('claude',{processing_status:'ended',results_url:'https://u'});
+  assert.equal(done.resultsUrl,'https://u');
+  const jsonl=[JSON.stringify({custom_id:'s1',result:{type:'succeeded',message:{content:[{type:'text',text:'ok'}]}}}),JSON.stringify({custom_id:'s0',result:{type:'expired'}})].join('\n');
+  assert.deepEqual(rb.parseResults('claude',jsonl,items),[{cid:'s1',text:'ok'},{cid:'s0',error:'시간 안에 끝나지 않았습니다.'}]);
+  assert.match(rb.errorMessage('gemini',{error:{message:'Your project has exceeded its monthly spending cap.'}},429),/월 지출 한도/);
+  assert.match(rb.errorMessage('claude',{error:{type:'authentication_error'}},401),/키가 올바르지/);
+});
+
+test('length range is in NEIS bytes: min/max from the chosen target, fix prompts, and trimming over the limit', () => {
+  const D=require(path.join(root,'src/record_draft.js'));
+  const g=D.lengthRange(1500,500);
+  assert.deepEqual(g,{target:1500,min:1350,max:1500,maxBytes:1500,chars:{min:529,max:566}});
+  assert.equal(D.lengthRange(undefined,500).target,1500);
+  assert.deepEqual([D.lengthRange(900,500).min,D.lengthRange(900,500).max],[810,990]);
+  const short={sentences:[{text:'가'.repeat(139)+'.',evidence:['E1']}]};short.text=short.sentences[0].text;
+  assert.equal(D.measure(short.text).bytes,418);
+  assert.equal(D.fits(short.text,g),false);
+  assert.equal(D.lengthGap(short.text,g),932);
+  const ask=D.lengthFixPrompt(short,g,['E2']);
+  assert.match(ask,/418바이트\(140자\)로 NEIS 1350~1500바이트.*보다 짧습니다/);assert.match(ask,/문장은 고치지 말고 그대로 두고, 새 문장 8개/);assert.match(ask,/E2/);assert.match(ask,/지어내지 말고/);
+  const longS=[1,2,3,4].map(()=>({text:'나'.repeat(149)+'.',evidence:['E1']}));
+  const long={sentences:longS,text:longS.map(s=>s.text).join(' ')};
+  assert.match(D.lengthFixPrompt(long,g),/보다 깁니다/);
+  // 길면 AI에 다시 묻지 않고 이 PC에서 문장을 빼서 맞춘다: 다른 문장이 다루지 않는 근거(E9)는 남긴다
+  const five=[...longS.slice(0,3),{text:'라'.repeat(99)+'.',evidence:['E9']},{text:'마'.repeat(99)+'.',evidence:['E1']}];
+  const fit=D.fitByDropping({sentences:five,text:five.map(s=>s.text).join(' ')},D.lengthRange(1500,500));
+  assert(fit);assert(fit.sentences.some(s=>s.evidence.includes('E9')));assert.equal(D.fits(fit.text,g),true);
+  assert.equal(D.fitByDropping(short,g),null);
+  const cut=D.trimToMax(long,g);
+  assert.equal(cut.sentences.length,3);assert(D.measure(cut.text).bytes<=1500);
+  // 띄어쓰기가 섞인 600자 글도 1,500Byte 안이면 범위 안(글자수가 아니라 바이트로 잰다)
+  const mixed=('가나다라 '.repeat(115)).trim();
+  assert(D.measure(mixed).chars>500);assert.equal(D.fits(mixed,g),true);
+});
+
+test('drafts are fitted to the chosen length range and reports are summarized for cloud', () => {
+  const main=read('main.js');
+  assert.match(main,/for \(let i = 0; i < 2 && parsed\.text && !recordDraft\.fits\(parsed\.text, range\); i\+\+\)/);
+  assert.match(main,/parsed = recordDraft\.trimToMax\(parsed, range\)/);
+  assert.match(main,/const fitLocally = p => \(p\.text && recordDraft\.fitByDropping\(p, range\)\) \|\| p;/);
+  assert.match(main,/if \(item\.range\) parsed = recordDraft\.trimToMax\(\(parsed\.text && item\.range\.min && recordDraft\.fitByDropping\(parsed, item\.range\)\) \|\| parsed, item\.range\)/);
+  assert.match(main,/buildRecordDraftRequest\(await useReportSummaries\(payload, route\)\)/);
+  assert.match(main,/if \(!route\.cloud \|\| !Array\.isArray\(payload\.evidence\)\) return payload;/);
+});
