@@ -3,11 +3,17 @@
 // 생기부 작성 화면에서 근거로 쓴다. 원본 파일은 두지 않고 뽑아낸 글만 이 PC에 저장한다.
 const FILE_EXT=['pdf','docx','hwpx','txt','md','png','jpg','jpeg','webp','bmp','gif','tif','tiff'];
 const TYPE_LABEL={pdf:'PDF',docx:'워드',hwpx:'한글',text:'텍스트',image:'사진(OCR)',paste:'붙여넣기',file:'파일'};
-const S={students:[],reports:[],cls:'',subject:'',q:'',studentId:null,acts:[],lastAct:''};
+const S={students:[],reports:[],cls:'',subject:'',q:'',studentId:null,acts:[],lastAct:'',mySubject:''};
 // 보고서 활동(예: 체육 · 멀리뛰기 이론 보고서). 교사가 한 번 만들어 두면 보고서를 넣을 때 눌러서 고른다.
 const actKey=a=>`${a.subject}|${a.title}`;
 async function saveActs(){await api.setSetting('report_activities',JSON.stringify(S.acts));}
 async function rememberAct(key){S.lastAct=key;await api.setSetting('report_last_activity',key);}
+// 저장할 때 쓴 과목·제목을 활동 목록에 자동으로 넣고, 다음 보고서를 넣을 때 미리 골라 둔다(학생마다 제목을 다시 치지 않게).
+async function autoAct(subject,title){
+  if(!title)return;const a={subject,title},k=actKey(a);
+  if(!S.acts.some(x=>actKey(x)===k)){S.acts.push(a);await saveActs();}
+  if(S.lastAct!==k)await rememberAct(k);
+}
 
 function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[ch]));}
 const today=()=>{const d=new Date();return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;};
@@ -47,6 +53,7 @@ async function init(){
   S.acts=S.acts.filter(a=>a&&String(a.title||'').trim());
   S.lastAct=await api.getSetting('report_last_activity','')||'';
   let profile={};try{profile=await window.schoolProfile.load();}catch{}
+  S.mySubject=String(profile.subject||'').trim();
   if(!S.cls&&profile.homeroom&&S.students.some(s=>s.class_group===profile.homeroom))S.cls=profile.homeroom;
   await reload();
   document.getElementById('sr-cls').onchange=e=>{S.cls=e.target.value;S.studentId=null;draw();};
@@ -106,7 +113,7 @@ async function pickFiles(multi){
 
 // ── 활동 고르기(보고서 추가·여러 개 넣기 창에서 함께 쓴다) ─────
 function actPickerHtml(p){
-  return `<div style="margin-bottom:12px"><label style="display:block;margin-bottom:6px">활동 <span style="font-weight:400;color:var(--text3);font-size:12px">누르면 과목과 제목이 채워집니다</span></label>
+  return `<div style="margin-bottom:12px"><label style="display:block;margin-bottom:6px">활동 <span style="font-weight:400;color:var(--text3);font-size:12px">누르면 과목과 제목이 채워집니다 · 한 번 저장한 제목은 다음부터 자동으로 채워집니다</span></label>
     <div id="${p}-acts" class="flex gap-2" style="flex-wrap:wrap"></div>
     <div id="${p}-actnew" class="flex gap-2 items-center" style="display:none;margin-top:8px">
       <input class="input" id="${p}-actsub" list="${p}-actsubs" placeholder="과목 (예: 체육)" style="width:150px"><datalist id="${p}-actsubs">${[...new Set([...subjects(),...S.acts.map(a=>a.subject)].filter(Boolean))].map(x=>`<option value="${esc(x)}">`).join('')}</datalist>
@@ -120,7 +127,7 @@ function bindActPicker(p,subjectInput,titleInput,initial){
   const chip=on=>`border:1px solid ${on?'var(--accent)':'var(--border-md)'};background:${on?'var(--accent-l)':'var(--card)'};color:${on?'var(--accent-d)':'var(--text)'};font-weight:${on?600:400};border-radius:999px;padding:5px 6px 5px 12px;font-size:13px;cursor:pointer;display:inline-flex;align-items:center;gap:4px`;
   const pick=key=>{
     sel=key;const a=S.acts.find(x=>actKey(x)===key);
-    if(a){subjectInput.value=a.subject;titleInput.value=a.title;rememberAct(key);}
+    if(a){if(a.subject)subjectInput.value=a.subject;titleInput.value=a.title;rememberAct(key);}
     draw();
   };
   const draw=()=>{
@@ -128,7 +135,7 @@ function bindActPicker(p,subjectInput,titleInput,initial){
     const list=S.acts.slice().sort((a,b)=>a.subject.localeCompare(b.subject,'ko')||a.title.localeCompare(b.title,'ko'));
     box.innerHTML=list.map(a=>{const k=actKey(a);return `<span class="${p}-act" data-k="${esc(k)}" style="${chip(k===sel)}">${a.subject?`<span style="color:var(--text3)">${esc(a.subject)} ·</span>`:''}${esc(a.title)}<button class="${p}-actdel" data-k="${esc(k)}" title="활동 목록에서 지우기(저장된 보고서는 그대로)" style="border:none;background:none;cursor:pointer;color:var(--text3);font-size:12px;padding:0 4px">✕</button></span>`;}).join('')
       +`<button class="btn btn-secondary btn-xs" id="${p}-actadd" style="border-radius:999px">+ 활동 추가</button>`
-      +(list.length?'':`<span style="font-size:12.5px;color:var(--text3);align-self:center">예: "체육 · 멀리뛰기 이론 보고서"처럼 만들어 두면 다음부터 눌러서 고릅니다</span>`);
+      +(list.length?'':`<span style="font-size:12.5px;color:var(--text3);align-self:center">제목을 한 번 쓰고 저장하면 여기에 생기고, 다음 학생부터 자동으로 채워집니다</span>`);
     box.querySelectorAll('.'+p+'-act').forEach(el=>el.onclick=e=>{if(e.target.closest('.'+p+'-actdel'))return;pick(el.dataset.k);});
     box.querySelectorAll('.'+p+'-actdel').forEach(b=>b.onclick=async e=>{e.stopPropagation();const a=S.acts.find(x=>actKey(x)===b.dataset.k);
       if(!a||!confirm(`"${a.title}" 활동을 목록에서 지울까요? 이미 저장한 보고서는 그대로 남습니다.`))return;
@@ -158,7 +165,7 @@ function openEditor(r,filePath){
   <div class="modal-body">
     ${actPickerHtml('re')}
     <div class="form-row row-2"><div><label>학생</label><select class="input" id="re-stu"><option value="">학생 선택</option>${studs.map(s=>`<option value="${s.id}" ${s.id===r.student_id?'selected':''}>${esc(stuLabel(s))}</option>`).join('')}</select></div>
-      <div><label>과목</label><input class="input" id="re-subject" list="re-subjects" value="${esc(r.subject||S.subject||'')}" placeholder="예: 수학"><datalist id="re-subjects">${subjects().map(s=>`<option value="${esc(s)}">`).join('')}</datalist></div></div>
+      <div><label>과목</label><input class="input" id="re-subject" list="re-subjects" value="${esc(r.subject||S.subject||S.mySubject||'')}" placeholder="예: 수학"><datalist id="re-subjects">${[...new Set([S.mySubject,...subjects()].filter(Boolean))].map(s=>`<option value="${esc(s)}">`).join('')}</datalist></div></div>
     <div class="form-row row-2"><div><label>제목</label><input class="input" id="re-title" value="${esc(r.title||'')}" placeholder="예: 이차함수 탐구 보고서"></div>
       <div><label>제출일</label><input class="input" id="re-date" type="date" value="${esc(r.date||today())}"></div></div>
     <div class="flex items-center gap-2" style="margin:8px 0 4px"><label style="flex:1;margin:0">보고서 내용</label>
@@ -172,7 +179,7 @@ function openEditor(r,filePath){
   </div>
   <div class="modal-footer">${isEdit?'<button class="btn btn-danger" id="re-del">삭제</button>':''}<div style="flex:1"></div>
     <button class="btn btn-secondary" data-close>취소</button><button class="btn btn-primary" id="re-save">${isEdit?'저장':'추가'}</button></div>`);
-  let source={type:r.source_type||'paste',file:r.file_name||''};
+  let source={type:r.source_type||'paste',file:r.file_name||''},fileTitle='';
   const $=id=>document.getElementById(id);
   // 고칠 때는 그 보고서의 활동을, 새로 넣을 때는 마지막에 고른 활동을 미리 골라 둔다(과목 필터와 다르면 고르지 않음).
   const last=S.acts.find(a=>actKey(a)===S.lastAct);
@@ -184,7 +191,7 @@ function openEditor(r,filePath){
     if(x.error){toast(x.error,'error',4000);return;}
     $('re-content').value=x.text;source={type:x.sourceType,file:x.name};$('re-src').textContent=x.name;
     $('re-ocr-note').style.display=x.sourceType==='image'?'block':'none';
-    if(!$('re-title').value.trim())$('re-title').value=x.name.replace(/\.[^.]+$/,'').replace(/^\s*\d+\s*번?[_\s-]*/,'').slice(0,60);
+    if(!$('re-title').value.trim())fileTitle=$('re-title').value=x.name.replace(/\.[^.]+$/,'').replace(/^\s*\d+\s*번?[_\s-]*/,'').slice(0,60);
     if(!$('re-stu').value&&x.studentId)$('re-stu').value=String(x.studentId);
   };
   $('re-file').onclick=async()=>{const [p]=await pickFiles(false);if(p)load(p);};
@@ -194,7 +201,7 @@ function openEditor(r,filePath){
     const data={student_id:+$('re-stu').value||null,subject:$('re-subject').value.trim(),title:$('re-title').value.trim(),date:$('re-date').value,content:$('re-content').value.trim(),teacher_note:$('re-note').value.trim(),source_type:source.type,file_name:source.file};
     if(!data.student_id){toast('학생을 골라 주세요','error');return;}
     if(!data.content){toast('보고서 내용이 비어 있습니다','error');return;}
-    if(isEdit)await api.updateReport(r.id,data);else await api.addReport(data);
+    if(isEdit)await api.updateReport(r.id,data);else{await api.addReport(data);if(data.title!==fileTitle)await autoAct(data.subject,data.title);}
     closeModal();toast(isEdit?'저장했습니다':'추가했습니다','success');S.studentId=data.student_id;reload();
   };
 }
@@ -207,7 +214,7 @@ async function openBulk(initialPaths,defaultStudentId){
   <div class="modal-body">
     ${actPickerHtml('rb')}
     <div style="font-size:13px;color:var(--text2);line-height:1.6;margin-bottom:10px">파일 이름에 학생 이름(예: <b>5번_김민준.pdf</b>, <b>김민준 보고서.jpg</b>)이 있으면 학생을 자동으로 찾습니다. 못 찾은 파일은 직접 골라 주세요.</div>
-    <div class="form-row row-2"><div><label>과목 (모두 같게)</label><input class="input" id="rb-subject" list="rb-subjects" value="${esc(S.subject||'')}" placeholder="예: 수학"><datalist id="rb-subjects">${subjects().map(s=>`<option value="${esc(s)}">`).join('')}</datalist></div>
+    <div class="form-row row-2"><div><label>과목 (모두 같게)</label><input class="input" id="rb-subject" list="rb-subjects" value="${esc(S.subject||S.mySubject||'')}" placeholder="예: 수학"><datalist id="rb-subjects">${[...new Set([S.mySubject,...subjects()].filter(Boolean))].map(s=>`<option value="${esc(s)}">`).join('')}</datalist></div>
       <div><label>제목 (모두 같게)</label><input class="input" id="rb-title" placeholder="비우면 파일 이름"></div></div>
     <div class="form-row row-2"><div><label>제출일</label><input class="input" id="rb-date" type="date" value="${today()}"></div><div style="display:flex;align-items:flex-end"><button class="btn btn-secondary" id="rb-pick" style="width:100%">파일 고르기</button></div></div>
     <div id="rb-rows" style="margin-top:10px"></div>
@@ -246,6 +253,7 @@ async function openBulk(initialPaths,defaultStudentId){
     const subject=$('rb-subject').value.trim(),title=$('rb-title').value.trim(),date=$('rb-date').value;
     const ready=rows.filter(r=>r.text&&r.studentId);
     for(const r of ready)await api.addReport({student_id:r.studentId,subject,title:title||r.name.replace(/\.[^.]+$/,'').slice(0,60),date,content:r.text,source_type:r.sourceType,file_name:r.name,teacher_note:''});
+    if(ready.length)await autoAct(subject,title);
     closeModal();toast(`${ready.length}개를 저장했습니다`,'success');reload();
   };
   draw();
