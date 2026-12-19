@@ -824,6 +824,25 @@ test('length range is in NEIS bytes: min/max from the chosen target, fix prompts
   assert(D.measure(mixed).chars>500);assert.equal(D.fits(mixed,g),true);
 });
 
+test('traits-only students get a draft sized to their traits, and refusals are not saved as drafts', () => {
+  const D=require(path.join(root,'src/record_draft.js'));
+  const p=D.buildPrompt({area:'subject',subject:'음악',evidence:[],traits:['성실함','수업 태도 바름','꾸준히 향상됨','자기주도적임'],targetBytes:1500,maxChars:500});
+  assert.equal(p.traitsOnly,true);assert.equal(p.capped,true);
+  assert.equal(p.range.target,D.TRAITS_ONLY_BASE+4*D.TRAITS_ONLY_PER);
+  assert.match(p.user,/거절하거나 자료를 요청하지 말고/);assert.match(p.user,/고르지 않은 특성/);
+  const small=D.buildPrompt({area:'subject',evidence:[],traits:['성실함'],targetBytes:300,maxChars:500});
+  assert.equal(small.capped,false);
+  const withEv=D.buildPrompt({area:'subject',evidence:[{id:'E1',text:'발표함'}],traits:['성실함'],targetBytes:1500,maxChars:500});
+  assert.equal(withEv.traitsOnly,false);assert.equal(withEv.range.target,1500);
+  const raw='근거 자료가 없어 작성할 수 없습니다. **다음 자료 중 하나 이상이 필요합니다:**\n1. 교사 관찰 기록';
+  assert.equal(D.looksLikeRefusal(D.parseResult(raw,['T1']),raw),true);
+  const ok='{"sentences":[{"text":"수업에 성실히 참여함.","evidence":["T1"]}]}';
+  assert.equal(D.looksLikeRefusal(D.parseResult(ok,['T1']),ok),false);
+  const main=read('main.js');
+  assert.match(main,/if \(recordDraft\.looksLikeRefusal\(parsed, first\.raw\)\)/);
+  assert.match(main,/if \(recordDraft\.looksLikeRefusal\(parsed, r\.text\)\) \{ out\.failed/);
+});
+
 test('drafts are fitted to the chosen length range and reports are summarized for cloud', () => {
   const main=read('main.js');
   assert.match(main,/for \(let i = 0; i < 2 && parsed\.text && !recordDraft\.fits\(parsed\.text, range\); i\+\+\)/);

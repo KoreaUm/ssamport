@@ -3485,6 +3485,12 @@ ipcMain.handle('record-draft-generate', async (e, payload = {}) => {
     const first = await ask(prompt.user);
     if (first.error) return { error: first.error };
     let parsed = cleanDraft(recordDraft.parseResult(first.raw, validIds), roster);
+    if (recordDraft.looksLikeRefusal(parsed, first.raw)) {
+      const again = await ask(prompt.user + '\n\n직전 답이 생기부 문장이 아니었습니다. 안내나 거절 없이, 위 지침대로 JSON 하나만 답하세요.');
+      if (again.error) return { error: again.error };
+      parsed = cleanDraft(recordDraft.parseResult(again.raw, validIds), roster);
+      if (recordDraft.looksLikeRefusal(parsed, again.raw)) return { error: 'AI가 생기부 문장 대신 안내 글을 돌려줬습니다. 특성이나 근거를 더 고르고 다시 시도해 주세요.' };
+    }
     // 교사가 정한 분량 범위를 지킨다. 벗어나면 직전 답을 주고 늘리거나 줄여 달라고 최대 두 번 다시 묻고,
     // 범위에 가장 가까운 답을 쓴다. 근거를 빠뜨린 답이면 빠진 근거도 함께 알려 준다.
     const range = prompt.range;
@@ -3501,7 +3507,8 @@ ipcMain.handle('record-draft-generate', async (e, payload = {}) => {
     }
     parsed = recordDraft.trimToMax(parsed, range);
     const m = recordDraft.measure(parsed.text);
-    const lengthNote = m.bytes < range.min ? `근거가 적어 ${m.bytes.toLocaleString()}Byte에 그쳤어요(목표 ${range.min.toLocaleString()}~${range.max.toLocaleString()}Byte). 관찰 기록이나 메모를 더 고르면 길어져요.` : '';
+    const lengthNote = prompt.capped ? `관찰 기록·보고서 없이 특성만으로 써서 ${m.bytes.toLocaleString()}Byte로 맞췄어요. 지어낸 내용이 들어가지 않게 특성 수만큼만 씁니다(특성을 더 고르거나 관찰 기록을 더하면 길어져요).`
+      : m.bytes < range.min ? `근거가 적어 ${m.bytes.toLocaleString()}Byte에 그쳤어요(목표 ${range.min.toLocaleString()}~${range.max.toLocaleString()}Byte). 관찰 기록이나 메모를 더 고르면 길어져요.` : '';
     if (!parsed.text) return { error: 'AI가 문장을 만들지 못했습니다. 근거를 더 고르거나 다시 시도해 주세요.' };
     return { ...parsed, lengthNote, range, refs, engine: route.cloud ? 'cloud' : 'local', provider: route.provider };
   } catch (err) { return { error: err.message }; }
@@ -3597,6 +3604,7 @@ ipcMain.handle('record-draft-batch-check', async (e, id) => {
       const r = results.find(x => x.cid === item.cid);
       if (!r || r.error) { out.failed.push({ studentId: item.studentId, error: (r && r.error) || '결과가 없습니다.' }); continue; }
       let parsed = cleanDraft(recordDraft.parseResult(aiPrivacy.restore(r.text, item.restorePairs), item.validIds), roster);
+      if (recordDraft.looksLikeRefusal(parsed, r.text)) { out.failed.push({ studentId: item.studentId, error: 'AI가 생기부 문장 대신 안내 글을 돌려줬습니다.' }); continue; }
       if (item.range) parsed = recordDraft.trimToMax((parsed.text && item.range.min && recordDraft.fitByDropping(parsed, item.range)) || parsed, item.range);
       if (!parsed.text) { out.failed.push({ studentId: item.studentId, error: 'AI가 문장을 만들지 못했습니다.' }); continue; }
       const key = `${item.studentId}|subject|${job.subject}`;

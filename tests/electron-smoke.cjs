@@ -18,7 +18,7 @@ for(const [channel,handler] of Object.entries({
  'record-draft-batch-list':()=>batchJobs,
  'record-draft-batch-create':(_,d)=>{global.lastBatch=d;const job={id:'j1',provider:'gemini',subject:d.subject,createdAt:Date.now(),students:d.entries.map(e=>e.studentId)};batchJobs.push(job);return {ok:true,job,skipped:[]};},
  'record-draft-batch-check':(_,id)=>{batchJobs.splice(0);const dr=JSON.parse(settings.record_drafts||'{}');dr['1|subject|수학']={text:'배치로 만든 문장임.',confirmed:false,savedAt:'12/12 09:00',savedTs:Date.now()};settings.record_drafts=JSON.stringify(dr);return {state:'done',saved:[1],kept:[],failed:[]};},
- 'record-draft-generate':(_,p)=>{global.lastDraftPayload=p;return {sentences:[{text:'꼭짓점 이동을 설명함.',evidence:['E1']},{text:'탐구심이 강함.',evidence:[]},{text:'분수대 물줄기를 이차함수로 모델링하여 꼭짓점을 구함.',evidence:['E2']}],text:'꼭짓점 이동을 설명함. 탐구심이 강함.',refs:{E1:'ob:7'},engine:'local'};},
+ 'record-draft-generate':(_,p)=>{(global.draftPayloads=global.draftPayloads||[]).push(p);if(p.evidence.length)global.lastDraftPayload=p;return {sentences:[{text:'꼭짓점 이동을 설명함.',evidence:['E1']},{text:'탐구심이 강함.',evidence:[]},{text:'분수대 물줄기를 이차함수로 모델링하여 꼭짓점을 구함.',evidence:['E2']}],text:'꼭짓점 이동을 설명함. 탐구심이 강함.',refs:{E1:'ob:7'},engine:'local'};},
  'get-setting':(_,key,def)=>settings[key]??def,'get-all-settings':()=>settings,'set-setting':(_,key,value)=>{settings[key]=String(value);return true;},'get-assessments':()=>[]
 }))ipcMain.handle(channel,handler);
 app.whenReady().then(async()=>{
@@ -65,6 +65,7 @@ app.whenReady().then(async()=>{
  })()`);
  assert.equal(settings.onboarding_complete,'1');assert.equal(JSON.parse(settings.school_profile).counts['1'],6);
  assert.equal(students.length,1);assert.equal(students[0].class_group,'3학년 2반');
+ students.push({id:2,number:2,name:'기록없음',class_group:'3학년 2반'});
  await win.webContents.executeJavaScript(fs.readFileSync(path.join(root,'src/record_rules.js'),'utf8')+';void 0');
  await win.webContents.executeJavaScript(fs.readFileSync(path.join(root,'src/pages/record_check.js'),'utf8')+';void 0');
  settings.school_name='한빛고등학교';
@@ -106,6 +107,13 @@ app.whenReady().then(async()=>{
  window.confirm=()=>true;
  document.querySelector('#rd-mode [data-mode="many"]').click();
  if(!document.getElementById('rb-row-1'))throw Error('batch row missing');
+ // 보고서·관찰 기록이 없는 학생도 특성만 골라 두면 만들 수 있다
+ if(!document.getElementById('rb-row-2').textContent.includes('기록 없음'))throw Error('no-record student not marked');
+ document.querySelector('.rb-traits[data-id="2"]').click();
+ document.querySelector('.rt-chip[data-t="성실함"]').click();
+ await document.getElementById('rt-save').onclick();
+ if(!document.getElementById('rb-row-2').textContent.includes('특성 1개'))throw Error('picked trait not shown');
+ if(JSON.parse(await window.api.getSetting('record_draft_traits','{}'))['2|subject|수학'][0]!=='성실함')throw Error('picked trait not saved');
  if(!document.getElementById('rb-run').disabled)throw Error('saved student should not be preselected');
  document.querySelector('[data-pick="all"]').click();
  if(document.getElementById('rb-run').disabled)throw Error('pick all did not select');
@@ -128,6 +136,7 @@ app.whenReady().then(async()=>{
  document.querySelector('.rb-open[data-id="1"]').click();
  if(document.getElementById('rd-final').value!=='배치로 만든 문장임.')throw Error('open from batch did not load draft');
  })()`);
+ assert(global.draftPayloads.some(p=>!p.evidence.length&&p.traits.join()==='성실함'),'traits-only student was not generated');
  assert.equal(global.lastDraftPayload.evidence[0].ref,'ob:7');assert.deepEqual(global.lastDraftPayload.traits,['탐구심 강함']);
  assert.match(settings.record_drafts,/배치로 만든 문장임/);assert.equal(global.lastBatch.entries[0].payload.subject,'수학');
  const rpEv=global.lastDraftPayload.evidence.find(e=>e.ref==='rp:9');

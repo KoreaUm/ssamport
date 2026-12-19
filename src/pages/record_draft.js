@@ -12,7 +12,7 @@ const TRAITS={
 };
 const AREAS=[{key:'subject',label:'교과 세특'},{key:'autonomy',label:'창체 자율·자치',soon:true},{key:'club',label:'동아리',soon:true},{key:'career',label:'진로',soon:true},{key:'behavior',label:'행동특성',soon:true}];
 const S={students:[],observations:[],assessments:[],reports:[],scores:{},cls:'',studentId:null,subject:'',showAll:false,
-  sel:new Set(),unsel:new Set(),memo:'',traits:new Set(),target:null,style:'',result:null,finalText:'',confirmed:false,busy:false,engine:null,drafts:{},
+  sel:new Set(),unsel:new Set(),memo:'',traits:new Set(),target:null,style:'',result:null,finalText:'',confirmed:false,busy:false,engine:null,drafts:{},picks:{},
   classList:[],mode:'one',school:{name:'',terms:[]}};
 const NO_CLASS='__none';
 // 여러 명 한꺼번에: sel 고른 학생, status 학생별 진행 상태, edits 고쳐 쓰고 아직 저장 안 한 글
@@ -82,6 +82,7 @@ async function init(){
   S.assessments.forEach((a,i)=>{S.scores[a.id]=scoreLists[i]||[];});
   S.style=String(settings.record_style_examples||'');
   try{S.drafts=JSON.parse(settings.record_drafts||'{}')||{};}catch{S.drafts={};}
+  try{S.picks=JSON.parse(settings.record_draft_traits||'{}')||{};}catch{S.picks={};}
   let profile={};try{profile=await window.schoolProfile.load();}catch{}
   // 학교 정보에 등록한 수업 학급 + 학생 명단의 학급. 학급이 비어 있는 학생은 "학급 미지정"으로 모은다.
   try{S.classList=await window.schoolProfile.classes(S.students);}catch{S.classList=[...new Set(S.students.map(s=>s.class_group).filter(Boolean))];}
@@ -131,9 +132,12 @@ function subjects(){return [...new Set([...S.observations.map(o=>o.subject),...S
 function loadDraft(){
   const d=S.drafts[draftKey()];
   S.result=null;S.confirmed=!!(d&&d.confirmed);S.unsel=new Set();
-  S.finalText=d?d.text:'';S.memo=d&&d.memo||'';S.traits=new Set(d&&d.traits||[]);
+  S.finalText=d?d.text:'';S.memo=d&&d.memo||'';S.traits=new Set(traitsOf(S.studentId));
 }
 function saveDrafts(){return api.setSetting('record_drafts',JSON.stringify(S.drafts));}
+// 학생·과목별로 고른 특성. 보고서나 관찰 기록이 없는 학생도 특성만 골라 두면 문장을 만들 수 있다.
+function traitsOf(id){const k=keyFor(id);return k in S.picks?S.picks[k]:(S.drafts[k]&&S.drafts[k].traits)||[];}
+function setTraits(id,list){S.picks[keyFor(id)]=[...list];return api.setSetting('record_draft_traits',JSON.stringify(S.picks));}
 
 // ── 왼쪽: 재료 ──────────────────────────────────────────
 function drawLeft(){
@@ -160,7 +164,7 @@ function drawLeft(){
     ${ev.length?ev.map(e=>`<label style="display:flex;gap:8px;align-items:flex-start;padding:7px 2px;border-bottom:1px solid var(--border);font-size:13.5px;line-height:1.55;cursor:pointer">
       <input type="checkbox" data-ref="${esc(e.ref)}" ${isSelected(e)?'checked':''} style="margin-top:4px">
       <span><span style="color:var(--text3);font-size:12px">${esc(e.kind)}${e.date?' · '+esc(e.date):''}${e.noNote?' · <span style="color:var(--warning)">교사 메모 없음</span>':''}</span><br>${esc(e.report?e.text.slice(0,180)+(e.text.length>180?'…':''):e.text)}</span></label>`).join('')
-    :`<div style="padding:12px 4px;font-size:13px;color:var(--text3);line-height:1.6">${stu?`${esc(stu.name)} 학생의 ${S.subject?esc(S.subject)+' ':''}관찰 기록·수행평가·보고서가 아직 없습니다. "관찰 기록", "수행평가", "학생 보고서"에 남겨 두면 여기에 모입니다. 아래 메모만으로도 만들 수 있습니다.`:'학생을 골라 주세요.'}</div>`}
+    :`<div style="padding:12px 4px;font-size:13px;color:var(--text3);line-height:1.6">${stu?`${esc(stu.name)} 학생의 ${S.subject?esc(S.subject)+' ':''}관찰 기록·수행평가·보고서가 아직 없습니다. "관찰 기록", "수행평가", "학생 보고서"에 남겨 두면 여기에 모입니다. 아래 메모나 학생 특성만 골라도 만들 수 있습니다(특성만 고르면 특성 수만큼 짧게 씁니다).`:'학생을 골라 주세요.'}</div>`}
   </div>
 
   <b style="font-size:14px">수업 중 관찰 메모</b>
@@ -202,8 +206,8 @@ function bindLeft(){
   $('rd-all').onchange=e=>{S.showAll=e.target.checked;drawLeft();};
   document.querySelectorAll('#rd-ev input[data-ref]').forEach(cb=>cb.onchange=()=>{if(cb.checked)S.unsel.delete(cb.dataset.ref);else S.unsel.add(cb.dataset.ref);drawLeft();});
   $('rd-memo').oninput=e=>{S.memo=e.target.value;};
-  document.querySelectorAll('.rd-trait').forEach(b=>b.onclick=()=>{const t=b.dataset.t;S.traits.has(t)?S.traits.delete(t):S.traits.add(t);drawLeft();});
-  $('rd-trait-add').onkeydown=e=>{if(e.key==='Enter'&&e.target.value.trim()){S.traits.add(e.target.value.trim().slice(0,30));drawLeft();setTimeout(()=>document.getElementById('rd-trait-add').focus(),0);}};
+  document.querySelectorAll('.rd-trait').forEach(b=>b.onclick=()=>{const t=b.dataset.t;S.traits.has(t)?S.traits.delete(t):S.traits.add(t);setTraits(S.studentId,[...S.traits]);drawLeft();});
+  $('rd-trait-add').onkeydown=e=>{if(e.key==='Enter'&&e.target.value.trim()){S.traits.add(e.target.value.trim().slice(0,30));setTraits(S.studentId,[...S.traits]);drawLeft();setTimeout(()=>document.getElementById('rd-trait-add').focus(),0);}};
   $('rd-target').oninput=e=>{S.target=+e.target.value;updateTargetLabel();};
   let t;$('rd-style').oninput=e=>{S.style=e.target.value;clearTimeout(t);t=setTimeout(()=>api.setSetting('record_style_examples',S.style),500);};
   $('rd-preview').onclick=showPreview;
@@ -348,12 +352,12 @@ async function copy(){
 function evCount(id){
   const ev=evidenceFor(id);const c={관찰:0,수행평가:0,보고서:0};
   ev.forEach(e=>{const k=e.kind.split(' · ')[0];c[k]=(c[k]||0)+1;});
-  const d=S.drafts[keyFor(id)];
-  return {total:ev.length+(d&&(d.memo||'').trim()?1:0)+(d&&d.traits&&d.traits.length?1:0),c};
+  const d=S.drafts[keyFor(id)],tr=traitsOf(id).length;
+  return {total:ev.length+(d&&(d.memo||'').trim()?1:0)+(tr?1:0),c,traits:tr};
 }
 function payloadFor(id){
   const d=S.drafts[keyFor(id)]||{};
-  return {area:'subject',subject:S.subject,evidence:evidenceFor(id).map(e=>({ref:e.ref,kind:e.sendKind,date:e.date,text:e.text})),memo:d.memo||'',traits:d.traits||[],style:S.style,targetBytes:target(),maxChars:maxChars()};
+  return {area:'subject',subject:S.subject,evidence:evidenceFor(id).map(e=>({ref:e.ref,kind:e.sendKind,date:e.date,text:e.text})),memo:d.memo||'',traits:traitsOf(id),style:S.style,targetBytes:target(),maxChars:maxChars()};
 }
 const rowText=id=>B.edits[id]!=null?B.edits[id]:(S.drafts[keyFor(id)]||{}).text||'';
 function checkOf(text){return R.check(text,{area:'subject',maxChars:maxChars(),schoolName:S.school.name,extraTerms:S.school.terms});}
@@ -381,10 +385,11 @@ function drawBatch(){
   ${jobsHtml()}
   ${emptyClassHint()}
   <div class="flex gap-2 items-center" style="flex-wrap:wrap;font-size:13px;color:var(--text2);margin-bottom:8px">
-    <span>${studs.length}명 · 저장됨 <b>${saved}</b> · 근거 없음 ${noEv}</span>
+    <span>${studs.length}명 · 저장됨 <b>${saved}</b> · 근거·특성 없음 ${noEv}</span>
     <span style="color:var(--border-md)">|</span>
     <button class="btn btn-secondary btn-xs" data-pick="unsaved" ${B.running?'disabled':''}>저장 안 된 학생만</button>
-    <button class="btn btn-secondary btn-xs" data-pick="all" ${B.running?'disabled':''}>근거 있는 학생 모두</button>
+    <button class="btn btn-secondary btn-xs" data-pick="all" ${B.running?'disabled':''}>근거·특성 있는 학생 모두</button>
+    <button class="btn btn-secondary btn-xs" id="rb-traits-bulk" ${B.running||!selN?'disabled':''} title="선택한 학생 모두에게 같은 특성을 넣습니다. 학생마다 다르게 하려면 줄마다 특성 버튼을 누르세요">선택한 ${selN}명 특성 넣기</button>
     <button class="btn btn-secondary btn-xs" data-pick="none" ${B.running?'disabled':''}>선택 해제</button>
     <span style="flex:1"></span>
     <span style="font-size:12px;color:var(--text3)">만든 문장은 바로 저장됩니다 · NEIS에 넣기 전 학생마다 "자세히"에서 확인하세요(유의사항 5-다)</span>
@@ -398,9 +403,44 @@ function drawBatch(){
   </table>`;
   bindBatch(box);
 }
+// 특성 고르기 창. 한 명이면 그 학생 특성을 고치고, 여러 명이면 고른 특성으로 모두 바꾼다.
+function pickTraits(ids){
+  if(!ids.length)return;
+  const one=ids.length===1,st=one&&S.students.find(x=>x.id===ids[0]);
+  const chosen=new Set(one?traitsOf(ids[0]):[]);
+  const known=Object.values(TRAITS).flat();
+  const body=()=>Object.entries(TRAITS).map(([g,list])=>`<div class="flex gap-2 items-center" style="flex-wrap:wrap;margin:6px 0"><span style="font-size:12px;color:var(--text3);width:62px">${g}</span>${list.map(t=>pickChip(t,g==='지원 필요')).join('')}</div>`).join('')
+    +`<div class="flex gap-2 items-center" style="flex-wrap:wrap;margin:6px 0"><span style="font-size:12px;color:var(--text3);width:62px">직접 추가</span>${[...chosen].filter(t=>!known.includes(t)).map(t=>pickChip(t)).join('')}<input class="input" id="rt-add" placeholder="입력 후 Enter" style="width:140px;min-height:30px;font-size:13px"></div>`;
+  const pickChip=(t,warn)=>{const on=chosen.has(t);return `<button class="rt-chip" data-t="${esc(t)}" style="border:1px solid ${on?(warn?'var(--warning)':'var(--accent)'):'var(--border-md)'};background:${on?(warn?'var(--warning-l)':'var(--accent-l)'):'var(--card)'};color:${on?(warn?'var(--warning)':'var(--accent-d)'):'var(--text2)'};border-radius:99px;padding:3px 10px;font-size:12.5px;cursor:pointer">${on?'✓ ':''}${esc(t)}</button>`;};
+  showModal(`<div class="modal-header"><span class="modal-title">${one?`${esc(st?st.number+'번 '+st.name:'')} · 학생 특성`:`선택한 ${ids.length}명에게 넣을 특성`}</span><button class="modal-close" data-close>✕</button></div>
+  <div class="modal-body">
+    <p style="font-size:13px;color:var(--text2);margin:0 0 6px">${one?'':'고른 특성으로 이 학생들의 특성을 모두 바꿉니다. '}보고서나 관찰 기록이 없으면 특성만으로 쓰고, 지어낸 내용이 들어가지 않게 특성 수만큼만 씁니다(특성 1개 ≈ 180Byte).</p>
+    <div id="rt-body">${body()}</div>
+  </div>
+  <div class="modal-footer"><span id="rt-n" style="flex:1;font-size:13px;color:var(--text2)"></span><button class="btn btn-secondary" data-close>취소</button><button class="btn btn-primary" id="rt-save">저장</button></div>`);
+  const bind=()=>{
+    document.getElementById('rt-n').textContent=`${chosen.size}개 선택`;
+    document.querySelectorAll('.rt-chip').forEach(b=>b.onclick=()=>{const t=b.dataset.t;chosen.has(t)?chosen.delete(t):chosen.add(t);redraw();});
+    const add=document.getElementById('rt-add');
+    add.onkeydown=e=>{if(e.key==='Enter'&&add.value.trim()){chosen.add(add.value.trim().slice(0,30));redraw();document.getElementById('rt-add').focus();}};
+  };
+  const redraw=()=>{document.getElementById('rt-body').innerHTML=body();bind();};
+  bind();
+  document.getElementById('rt-save').onclick=async()=>{
+    S.picks=S.picks||{};
+    ids.forEach(id=>{S.picks[keyFor(id)]=[...chosen];});
+    await api.setSetting('record_draft_traits',JSON.stringify(S.picks));
+    closeModal();
+    if(!one)toast(`${ids.length}명에게 특성을 넣었습니다`,'success');
+    drawBatch();
+  };
+}
 function rowHtml(st){
   const id=st.id,d=S.drafts[keyFor(id)],ev=evCount(id),txt=rowText(id),stt=B.status[id]||{state:'idle'};
-  const evLabel=ev.total?Object.entries(ev.c).filter(([,n])=>n).map(([k,n])=>`${k} ${n}`).join(' · ')||'메모·특성':'<span style="color:var(--text3)">없음</span>';
+  const evParts=Object.entries(ev.c).filter(([,n])=>n).map(([k,n])=>`${k} ${n}`);
+  if(d&&(d.memo||'').trim())evParts.push('메모');
+  const evLabel=(evParts.length?evParts.join(' · '):'<span style="color:var(--text3)">기록 없음</span>')
+    +`<br><button class="btn btn-secondary btn-xs rb-traits" data-id="${id}" style="margin-top:4px" ${B.running?'disabled':''} title="보고서·관찰 기록이 없어도 특성만 골라 두면 문장을 만들 수 있어요">${ev.traits?`특성 ${ev.traits}개 ✎`:'+ 특성 고르기'}</button>`;
   let state='';
   if(stt.state==='wait')state='<span style="color:var(--text3)">기다리는 중</span>';
   else if(stt.state==='run')state='<span style="color:var(--accent)">만드는 중…</span>';
@@ -444,6 +484,7 @@ function bindRow(scope){
     const sa=document.getElementById('rb-saveall');const n=Object.keys(B.edits).length;
     if(sa){sa.disabled=!n;sa.textContent='전체 저장'+(n?` (${n})`:'');}
   });
+  scope.querySelectorAll('.rb-traits').forEach(b=>b.onclick=()=>pickTraits([+b.dataset.id]));
   scope.querySelectorAll('.rb-open').forEach(b=>b.onclick=()=>{
     const id=+b.dataset.id;
     if(B.edits[id]!=null&&!confirm('고친 문장이 아직 저장되지 않았습니다. 저장하지 않고 열까요?'))return;
@@ -466,6 +507,7 @@ function bindBatch(box){
   });
   $('rb-selall').onchange=e=>{B.sel=new Set(e.target.checked?classStudents().map(s=>s.id):[]);drawBatch();};
   if($('rb-run'))$('rb-run').onclick=runBatch;
+  if($('rb-traits-bulk'))$('rb-traits-bulk').onclick=()=>pickTraits(classStudents().filter(s=>B.sel.has(s.id)).map(s=>s.id));
   if($('rb-cheap'))$('rb-cheap').onclick=runCheap;
   box.querySelectorAll('[data-job-check]').forEach(b=>b.onclick=()=>checkJobs(b.dataset.jobCheck));
   box.querySelectorAll('[data-job-cancel]').forEach(b=>b.onclick=()=>cancelJob(b.dataset.jobCancel));
@@ -537,7 +579,7 @@ async function genOne(id){
     const ev=evidenceFor(id);
     const sentences=r.sentences||[];
     const prev=S.drafts[keyFor(id)]||{};
-    S.drafts[keyFor(id)]={text:r.text,memo:prev.memo||'',traits:prev.traits||[],subject:S.subject,area:'subject',confirmed:false,savedAt:stamp(),savedTs:Date.now()};
+    S.drafts[keyFor(id)]={text:r.text,memo:prev.memo||'',traits:p.traits,subject:S.subject,area:'subject',confirmed:false,savedAt:stamp(),savedTs:Date.now()};
     await saveDrafts();
     B.status[id]={state:'done',noEv:sentences.filter(x=>!x.evidence||!x.evidence.length).length,copied:sentences.filter(x=>copiedFrom(x.text,ev)).length};
     drawRow(id);return;

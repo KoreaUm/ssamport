@@ -89,6 +89,15 @@ const BANNED = [
   '연구보고서(소논문)의 제목·주제·참여 인원·소요 시간'
 ];
 
+const TRAITS_ONLY_BASE = 150;
+const TRAITS_ONLY_PER = 180;
+
+// AI가 생기부 문장 대신 거절·안내 글을 돌려준 경우(JSON이 아니고 마크다운·목록·"작성할 수 없습니다" 따위).
+function looksLikeRefusal(parsed, raw) {
+  if (parsed.structured) return false;
+  return /할 수 없|작성하기 어렵|자료가 (없|필요)|근거가 (없|필요)|제공해 주|알려 주시면|\*\*|^\s*(?:\d+\.|[-*])\s/m.test(String(raw || ''));
+}
+
 function evidenceLine(e) {
   const head = [e.id, e.kind, e.date].filter(Boolean).join(' · ');
   return `- [${head}] ${String(e.text || '').replace(/\s+/g, ' ').trim()}`;
@@ -97,9 +106,13 @@ function evidenceLine(e) {
 // 입력: { area, subject, evidence:[{id,kind,date,text}], traits:[string], style, targetBytes, maxChars, tone }
 function buildPrompt(input) {
   const area = AREA_GUIDE[input.area] || AREA_GUIDE.subject;
-  const range = lengthRange(input.targetBytes, input.maxChars);
   const evidence = (input.evidence || []).filter(e => e && String(e.text || '').trim());
   const traits = (input.traits || []).map(t => String(t).trim()).filter(Boolean);
+  // 관찰 기록·보고서 없이 특성만 있는 학생: 특성 하나를 두어 문장으로 풀 만큼만 쓴다(그보다 길면 지어내게 된다).
+  const traitsOnly = !evidence.length && traits.length > 0;
+  const wanted = Number(input.targetBytes) || 0;
+  const traitsCap = TRAITS_ONLY_BASE + TRAITS_ONLY_PER * traits.length;
+  const range = lengthRange(traitsOnly ? Math.min(wanted || Infinity, traitsCap) : wanted, input.maxChars);
   const system = [
     '당신은 한국 고등학교 교사가 학교생활기록부 문장을 다듬는 것을 돕는 보조 도구입니다.',
     '「2026학년도 학교생활기록부 기재요령(고등학교)」을 반드시 지킵니다. 최종 입력과 책임은 교사에게 있습니다.',
@@ -118,11 +131,12 @@ function buildPrompt(input) {
     input.subject ? `과목: ${String(input.subject).trim()}` : '',
     evidence.length ? `교사의 관찰·평가 근거:\n${evidence.map(evidenceLine).join('\n')}` : '교사의 관찰·평가 근거: (없음)',
     traits.length ? `교사가 고른 학생 특성:\n${traits.map((t, i) => `- [T${i + 1}] ${t}`).join('\n')}` : '',
+    traitsOnly ? `이 학생은 관찰 기록·보고서 없이 교사가 고른 특성만 있습니다. 거절하거나 자료를 요청하지 말고 반드시 JSON으로 문장을 씁니다. 교사가 1년간 수업에서 본 이 학생의 모습을 특성으로 고른 것이므로, 각 특성을 ${input.subject ? `${String(input.subject).trim()} ` : ''}수업에서 드러나는 학습 태도·역량으로 자연스럽게 풀어 씁니다. 교사가 고르지 않은 특성(예: 질문을 자주 함, 발표에 적극적)을 덧붙이지 않고, 같은 뜻을 되풀이하지 않습니다. 특정 활동 이름·주제·장면·수치·결과물은 지어내지 않고, 이 과목 수업 전반에 대해 쓸 수 있는 일반적 표현(수업 활동, 과제, 모둠 활동, 질의응답 등)만 씁니다. 각 문장의 evidence에는 반영한 특성의 T 번호를 넣습니다.` : '',
     input.style ? `교사 문체 예시(문체만 참고하고 내용은 가져오지 말 것):\n${String(input.style).trim()}` : '',
     input.tone === 'shorter' ? '이전보다 더 짧고 핵심만 담아 주세요.' : input.tone === 'longer' ? '근거 안에서 장면을 더 구체적으로 풀어 주세요. 분량 한도는 지킵니다.' : '',
     '위 근거로 문장을 써 주세요.'
   ].filter(Boolean).join('\n\n');
-  return { system, user, range, traitIds: traits.map((t, i) => ({ id: `T${i + 1}`, text: t })) };
+  return { system, user, range, traitsOnly, capped: traitsOnly && (!wanted || wanted > traitsCap), traitIds: traits.map((t, i) => ({ id: `T${i + 1}`, text: t })) };
 }
 
 // AI 답에서 JSON을 꺼낸다. 코드 블록·앞뒤 설명이 붙어도 견딘다.
@@ -164,4 +178,4 @@ function parseResult(raw, validIds) {
   return { sentences, text: sentences.map(s => s.text).join(' '), structured: !!json };
 }
 
-module.exports = { lengthRange, measure, fits, lengthGap, lengthFixPrompt, fitByDropping, trimToMax, buildPrompt, parseResult, cleanSentence, extractJson, AREA_GUIDE };
+module.exports = { looksLikeRefusal, TRAITS_ONLY_BASE, TRAITS_ONLY_PER, lengthRange, measure, fits, lengthGap, lengthFixPrompt, fitByDropping, trimToMax, buildPrompt, parseResult, cleanSentence, extractJson, AREA_GUIDE };
