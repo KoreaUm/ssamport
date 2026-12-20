@@ -209,7 +209,7 @@ test('backup restore reopens the connection for the same account', async () => {
     db.addStudent({number:1,name:'백업 학생'});await db.backupTo(backup);
     await db.backupTo(target);
     const D=db.constructor;const active=new D({dbPath:target});active.addStudent({number:2,name:'복원 전 학생'});
-    const ctx=context({db:active,activeDbUserId:'same',AppDatabase:class extends D {
+    const ctx=context({db:active,activeDbUserId:'same',claudeModels:require(path.join(root,'src/claude_models.js')),AppDatabase:class extends D {
       constructor(){super({dbPath:target});}
       static getPathForUser(){return target;}
       static getDefaultPath(){return target;}
@@ -760,6 +760,25 @@ test('each external AI keeps its own key and model when switching providers', ()
   assert.equal(keyFor('claude'),'sk-ant-old');
   set('ai_engine','claude');set('ai_api_key','');
   assert.equal(keyFor('claude'),'');assert.equal(JSON.parse(store.ai_api_keys).gemini,'AIza-gem');
+});
+
+test('old Claude models are replaced by the current ones in saved settings and requests', () => {
+  const cm=require(path.join(root,'src/claude_models.js'));
+  const store={ai_model:'claude-haiku-4-5-20251001',ai_models:'{"claude":"claude-opus-5","gemini":"gemini-2.5-flash"}'};
+  cm.upgradeSavedClaudeModels({getSetting:(k,d)=>store[k]??d,setSetting:(k,v)=>{store[k]=v;}});
+  assert.equal(store.ai_model,'claude-haiku-5-5');
+  assert.deepEqual(JSON.parse(store.ai_models),{claude:'claude-opus-5-5',gemini:'gemini-2.5-flash'});
+  assert.equal(cm.upgradeClaudeModel('claude-sonnet-5'),'claude-sonnet-5-5');
+  for (const id of ['gemini-2.5-flash','openai/gpt-oss-20b','']) assert.equal(cm.upgradeClaudeModel(id),id);
+  const rb=require(path.join(root,'src/record_batch.js'));
+  const p=rb.buildCreate('claude','claude-haiku-4-5',[{cid:'s0',system:'a',user:'b'}],'x').body.requests[0].params;
+  assert.equal(p.model,'claude-haiku-5-5');assert.ok(p.max_tokens>1600);
+  // 화면의 두 모델 목록이 최신 모델과 같아야 한다
+  for (const file of ['src/index.html','src/pages/settings.js']) {
+    const ids=[...read(file).matchAll(/value: '(claude-[^']+)'/g)].map(m=>m[1]);
+    assert.deepEqual(ids,Object.values(cm.CLAUDE_MODELS));
+  }
+  assert.match(cm.emptyAnswerReason({stop_reason:'refusal'}),/안전 기준/);
 });
 
 test('batch API requests and responses are built and read for Gemini and Claude', () => {

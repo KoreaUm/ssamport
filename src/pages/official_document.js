@@ -434,7 +434,7 @@
           setDraftStatus("설정에서 AI API 키를 입력하세요.");
           return;
         }
-        var model = await api.getSetting("ai_model", "claude-sonnet-5");
+        var model = await api.getSetting("ai_model", "claude-sonnet-5-5");
         var provider = await api.getSetting("ai_provider", "claude");
         aiBtn.disabled = true;
         aiBtn.textContent = "AI 생성 중…";
@@ -825,7 +825,7 @@
         // AI vision/document으로 추출
         var apiKey = await api.getSetting("ai_api_key", "");
         if (!apiKey) { setStatus("설정에서 AI API 키를 입력하세요."); return; }
-        var model    = await api.getSetting("ai_model", "claude-sonnet-5");
+        var model    = await api.getSetting("ai_model", "claude-sonnet-5-5");
         var provider = await api.getSetting("ai_provider", "claude");
         setStatus("AI가 견적서를 분석 중입니다…");
         var reader = new FileReader();
@@ -871,7 +871,7 @@
 
       var apiKey = await api.getSetting("ai_api_key", "");
       if (!apiKey) { setStatus("품목 데이터를 찾지 못했습니다. 헤더(품목명·수량·단가)가 있는지 확인해주세요."); return; }
-      var model    = await api.getSetting("ai_model", "claude-sonnet-5");
+      var model    = await api.getSetting("ai_model", "claude-sonnet-5-5");
       var provider = await api.getSetting("ai_provider", "claude");
       setStatus("AI가 견적서를 분석 중입니다…");
       var text = rows.map(function (r) { return r.join("\t"); }).join("\n");

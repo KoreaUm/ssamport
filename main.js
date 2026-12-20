@@ -12,6 +12,7 @@ const aiPrivacy = require('./src/ai_privacy');
 const recordDraft = require('./src/record_draft');
 const reportExtract = require('./src/report_extract');
 const recordBatch = require('./src/record_batch');
+const claudeModels = require('./src/claude_models');
 const neisApi = require('./src/neis-api.js');
 const comciganApi = require('./src/comcigan-api.js');
 const { resolveGoogleOAuthConfig } = require('./src/google_oauth_config.js');
@@ -627,6 +628,7 @@ function openDatabaseForUser(userId = '', options = {}) {
     try { db.close(); } catch (_) {}
   }
   db = new AppDatabase({ userId: nextUserId });
+  claudeModels.upgradeSavedClaudeModels(db);
   activeDbUserId = nextUserId;
   return { db, migrated, skippedExistingAccount };
 }
@@ -2153,7 +2155,7 @@ ipcMain.handle('ai-assistant-chat', async (e, payload = {}) => {
     const defaultModel = provider === 'gemini' ? 'gemini-2.5-flash'
       : provider === 'groq' ? 'openai/gpt-oss-20b'
       : provider === 'openrouter' ? 'google/gemma-4-31b-it:free'
-      : 'claude-haiku-4-5-20251001';
+      : claudeModels.DEFAULT_CLAUDE_MODEL;
     const result = await runAiProvider(provider, apiKey, model || defaultModel, '', options);
     if (result?.result) {
       result.result = normalizeAssistantAddressing(result.result);
@@ -2416,8 +2418,7 @@ async function runClaude(apiKey, model, text, options = {}) {
     });
   }
   const body = JSON.stringify({
-    model,
-    max_tokens: options.maxTokens || 1024,
+    ...claudeModels.claudeParams(model, options.maxTokens || 1024),
     system: options.system || '',
     messages: [{ role: 'user', content }],
   });
@@ -2440,7 +2441,8 @@ async function runClaude(apiKey, model, text, options = {}) {
       if (type === 'not_found_error') return { error: `Claude 모델을 찾을 수 없습니다(${model}). 설정 → AI에서 모델을 다시 골라 주세요.` };
       return { error: `Claude 오류: ${msg}` };
     }
-    return { result: (json.content || []).filter(c => c.type === 'text').map(c => c.text || '').join('') };
+    const answer = (json.content || []).filter(c => c.type === 'text').map(c => c.text || '').join('');
+    return answer ? { result: answer } : { error: claudeModels.emptyAnswerReason(json) };
   } catch (err) {
     return { error: err.message };
   }
@@ -3319,7 +3321,7 @@ ipcMain.handle('sv-ai-summary', async (event, payload = {}) => {
     if (cloud && left.length) return { error: `가려지지 않은 말이 남아 있어 보내지 않았습니다: ${left.slice(0, 5).join(', ')}` };
     let call;
     if (cloud) {
-      const defaults = { gemini: 'gemini-2.5-flash', groq: 'openai/gpt-oss-20b', openrouter: 'google/gemma-4-31b-it:free', claude: 'claude-haiku-4-5-20251001' };
+      const defaults = { gemini: 'gemini-2.5-flash', groq: 'openai/gpt-oss-20b', openrouter: 'google/gemma-4-31b-it:free', claude: claudeModels.DEFAULT_CLAUDE_MODEL };
       const model = db.getSetting('ai_model', '') || defaults[provider];
       call = (system, user, maxTokens) => runAiProvider(provider, apiKey, model, '', { system, userPrompt: user, maxTokens, json: true });
     } else {
@@ -3342,7 +3344,7 @@ function resolveRecordAiRoute() {
   const engine = String(db.getSetting('ai_engine', 'local_lite'));
   const provider = ['claude', 'gemini', 'groq', 'openrouter'].includes(engine) ? engine : (engine === 'cloud' ? db.getSetting('ai_provider', 'claude') : '');
   const apiKey = db.getSetting('ai_api_key', '');
-  const defaults = { gemini: 'gemini-2.5-flash', groq: 'openai/gpt-oss-20b', openrouter: 'google/gemma-4-31b-it:free', claude: 'claude-haiku-4-5-20251001' };
+  const defaults = { gemini: 'gemini-2.5-flash', groq: 'openai/gpt-oss-20b', openrouter: 'google/gemma-4-31b-it:free', claude: claudeModels.DEFAULT_CLAUDE_MODEL };
   const local = ['local_lite', 'local_basic', 'local_pro'].includes(engine) ? engine : 'local_lite';
   return { cloud: !!(provider && apiKey), provider, apiKey, model: db.getSetting('ai_model', '') || defaults[provider] || '', local };
 }

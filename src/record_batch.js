@@ -2,6 +2,8 @@
 // 이 파일은 요청 본문을 만들고 응답을 읽는 일만 한다. 실제 네트워크 호출은 main.js가 한다.
 'use strict';
 
+const { claudeParams, emptyAnswerReason } = require('./claude_models');
+
 const PROVIDERS = ['gemini', 'claude'];
 const GEMINI_HOST = 'https://generativelanguage.googleapis.com/v1beta';
 const CLAUDE_HOST = 'https://api.anthropic.com/v1';
@@ -38,7 +40,7 @@ function buildCreate(provider, model, items, displayName) {
       body: {
         requests: items.map(it => ({
           custom_id: it.cid,
-          params: { model, max_tokens: 1600, system: it.system, messages: [{ role: 'user', content: it.user }] }
+          params: { ...claudeParams(model, 1600), system: it.system, messages: [{ role: 'user', content: it.user }] }
         }))
       }
     };
@@ -127,7 +129,7 @@ function parseResults(provider, data, items) {
       return { cid: row.custom_id, error: why };
     }
     const text = ((res.message && res.message.content) || []).filter(c => c.type === 'text').map(c => c.text || '').join('');
-    return text ? { cid: row.custom_id, text } : { cid: row.custom_id, error: '응답이 비어 있습니다.' };
+    return text ? { cid: row.custom_id, text } : { cid: row.custom_id, error: emptyAnswerReason(res.message) };
   }).filter(Boolean);
 }
 
