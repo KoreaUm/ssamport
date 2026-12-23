@@ -24,7 +24,7 @@ async function showM(r){
   <div class="modal-body">
     <div class="form-row row-2">
       <div><label>날짜</label><input class="input" type="date" id="ob-d" value="${r?r.date:today()}"></div>
-      <div><label>교과</label><input class="input" id="ob-s" value="${r?r.subject:''}" placeholder="예: 수학"></div>
+      <div><label>교과·영역</label><input class="input" id="ob-s" value="${r?r.subject:''}" placeholder="예: 수학, 동아리, 진로" list="ob-s-list"><datalist id="ob-s-list">${['자율·자치','동아리','진로','행동특성'].map(x=>`<option value="${x}">`).join('')}</datalist></div>
     </div>
     <div class="form-row"><label>학생</label><select class="input" id="ob-st">
       <option value="">미지정</option>

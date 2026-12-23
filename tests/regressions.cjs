@@ -843,6 +843,76 @@ test('length range is in NEIS bytes: min/max from the chosen target, fix prompts
   assert(D.measure(mixed).chars>500);assert.equal(D.fits(mixed,g),true);
 });
 
+test('record drafts export to a readable xlsx: a sheet per class, wrapped text, no formulas', () => {
+  const E=require(path.join(root,'src/record_export.js')),X=require('xlsx');
+  const long='탐구 과정을 <그래프>로 & 설명함. '.repeat(40).trim();
+  const buf=E.buildWorkbook([
+    {class_group:'1학년 10반',number:1,name:'가',subject:'음악',text:'=1+1',bytes:4,chars:4,state:'확인 필요',check:'통과'},
+    {class_group:'1학년 2반',number:3,name:'나',subject:'음악',text:long,bytes:1400,chars:600,state:'확인함',check:'통과'},
+    {class_group:'',number:2,name:'다',subject:'음악',text:'',state:'문장 없음'}]);
+  const wb=X.read(buf,{type:'buffer',cellFormula:true});
+  assert.deepEqual(wb.SheetNames,['1학년 2반','1학년 10반','학급 미지정']);
+  const rows=X.utils.sheet_to_json(wb.Sheets['1학년 2반']);
+  assert.equal(rows[0]['세부능력 및 특기사항'],long);assert.equal(rows[0]['번호'],3);assert.equal(rows[0].Byte,1400);
+  const c=wb.Sheets['1학년 10반'].E2;assert.equal(c.v,'=1+1');assert.equal(c.f,undefined);
+  const zip=X.CFB.read(buf,{type:'buffer'});const xml=n=>Buffer.from(X.CFB.find(zip,n).content).toString();
+  assert.match(xml('/xl/styles.xml'),/wrapText="1"/);assert.match(xml('/xl/worksheets/sheet1.xml'),/<c r="E2" s="1"/);assert.match(xml('/xl/worksheets/sheet1.xml'),/state="frozen"/);
+  const used=new Set();assert.equal(E.sheetName('1/2반',used),'1 2반');assert.equal(E.sheetName('1:2반',used),'1 2반 (2)');
+  assert.equal(E.fileName(['생기부','1학년 2반','음악/미술']),'생기부_1학년 2반_음악 미술.xlsx');
+  assert.throws(()=>E.buildWorkbook([]),/내보낼 학생이 없습니다/);
+});
+
+test('similar sentences between students are found locally, grouped, and located in the text', () => {
+  const M=require(path.join(root,'src/record_similarity.js'));
+  const lv=(a,b)=>{const h=M.compare(a,b);return h&&h.level;};
+  assert.equal(lv('수업 활동에 성실히 참여하는 태도를 보임.','수업활동에 성실히 참여하는 태도를 보임'),'same');
+  assert.equal(lv('굿거리 장단의 강세를 직접 연주하며 온몸으로 체득함.','세마치 장단의 강세를 직접 연주하며 온몸으로 체득함.'),'near');
+  assert.equal(lv('굿거리 장단의 1박과 9박에 들어가는 강한 액센트를 귀로 듣고 구분하며 친구에게 설명하는 과정에서 전달력을 기름.','굿거리 장단의 1박과 9박에 들어가는 강한 액센트를 악보에 표시한 뒤 자신만의 변형 장단을 만들어 발표함.'),'phrase');
+  assert.equal(lv('환경 자료의 출처를 비교하여 신뢰할 수 있는 근거를 가려내는 태도를 보임.','멀리뛰기 도약 각도를 바꾸어 가며 기록을 비교하는 태도를 보임.'),null);
+  assert.equal(lv('성실함.','성실함.'),null);
+  assert.deepEqual(M.splitSentences('부회장(2026.03.01.-2026.08.18.)으로 활동함. 기록이 3.5m 늘어남.다음도 함').map(s=>s.text),['부회장(2026.03.01.-2026.08.18.)으로 활동함.','기록이 3.5m 늘어남.','다음도 함']);
+  const same='모둠원의 의견을 끝까지 듣고 정리하여 발표함.';
+  const docs=[1,2,3].map(id=>({key:'k'+id,studentId:id,text:`학생마다 다른 첫 문장 ${'가나다라마'.repeat(id)}임. ${same}`}));
+  docs.push({key:'k1b',studentId:1,text:same}); // 같은 학생의 다른 영역 글끼리는 견주지 않는다
+  const r=M.findSimilar(docs);
+  const g=r.groups.find(x=>x.level==='same');assert.deepEqual([...new Set(g.items.map(i=>i.doc.studentId))].sort(),[1,2,3]);
+  g.items.forEach(i=>assert.equal(i.doc.text.slice(i.start,i.end),same));
+  assert.equal(M.findSimilar([docs[0],docs[3]]).groups.length,0);
+  assert.equal(M.stillSimilar(same,9,M.sentencesOf(docs)).level,'same');assert.equal(M.stillSimilar('전혀 새로운 관찰 내용을 적어 둠.',9,M.sentencesOf(docs)),null);
+  assert.deepEqual(M.commonRanges('앞은 다르고 의견을 끝까지 들음','의견을 끝까지 들음').map(([a,b])=>'앞은 다르고 의견을 끝까지 들음'.slice(a,b)),['의견을 끝까지 들음']);
+  assert.match(read('src/index.html'),/<script src="record_similarity\.js"><\/script>/);
+});
+
+test('AI rewrite of a similar sentence keeps to known facts and never stores by itself', () => {
+  const D=require(path.join(root,'src/record_draft.js'));
+  const p=D.buildRewritePrompt({area:'subject',subject:'음악',sentence:'장단을 익힘.',evidence:[{id:'E1',kind:'관찰 기록',text:'친구에게 박을 짚어 줌'}],traits:['성실함'],avoid:['다른 학생 문장임.'],minBytes:90,maxBytes:150});
+  assert.match(p.system,/지어내지 않습니다/);assert.match(p.system,/90~150바이트/);assert.match(p.user,/친구에게 박을 짚어 줌/);assert.match(p.user,/피할 문장[^\n]*\n- 다른 학생 문장임\./);
+  assert.equal(D.parseRewrite('```json\n{"sentence":"박을 짚어 줌"}\n```'),'박을 짚어 줌.');assert.equal(D.parseRewrite('할 수 없습니다.'),'');
+  assert.deepEqual(D.newNumbers('3번 연습해 12.5점을 얻음',['3번 연습함']),['12.5']);
+  const h=section(read('main.js'),"ipcMain.handle('record-sentence-rewrite'","ipcMain.handle('record-draft-generate'");
+  assert.doesNotMatch(h,/setSetting/);assert.match(h,/maskStudentText/);assert.match(h,/useReportSummaries/);
+});
+
+test('record areas: each has its own guide, NEIS limit, and check rules', () => {
+  const D=require(path.join(root,'src/record_draft.js')),R=require(path.join(root,'src/record_rules.js'));
+  const page=read('src/pages/record_draft.js');
+  for(const [k,max] of [['subject',500],['autonomy',500],['club',500],['career',500],['behavior',300]]){
+    assert.equal(R.AREAS.find(a=>a.key===k).maxChars,max);assert(D.AREA_GUIDE[k],k);assert(page.includes(`{key:'${k}'`),k);
+    const p=D.buildPrompt({area:k,subject:k==='club'?'영어회화반':'',evidence:[{id:'E1',text:'맡은 일을 해냄'}],traits:[],maxChars:max});
+    assert.equal(p.range.maxBytes,max*3);assert(p.system.includes(D.AREA_GUIDE[k].label));
+    assert.equal(p.user.includes('과목:'),false);
+  }
+  assert.match(D.buildPrompt({area:'club',subject:'영어회화반',evidence:[{id:'E1',text:'x'}],maxChars:500}).user,/동아리: 영어회화반/);
+  const t=D.buildPrompt({area:'behavior',evidence:[],traits:['예의 바름'],maxChars:300});
+  assert.match(t.user,/학교생활 전반/);assert.doesNotMatch(t.user,/수업에서 드러나는/);
+  assert.match(D.AREA_GUIDE.autonomy.focus,/재임기간/);assert.match(D.AREA_GUIDE.behavior.focus,/사적인 사정은 옮기지 않는다/);
+  const main=read('main.js');
+  assert.match(main,/const key = `\$\{item\.studentId\}\|\$\{jobArea\}\|\$\{job\.subject\}`/);
+  const E=require(path.join(root,'src/record_export.js')),X=require('xlsx');
+  const wb=X.read(E.buildWorkbook([{class_group:'1반',number:1,name:'가',subject:'영어회화반',text:'참여함.'}],{subject:'동아리',text:'동아리활동 특기사항'}),{type:'buffer'});
+  assert.equal(X.utils.sheet_to_json(wb.Sheets['1반'])[0]['동아리활동 특기사항'],'참여함.');
+});
+
 test('traits-only students get a draft sized to their traits, and refusals are not saved as drafts', () => {
   const D=require(path.join(root,'src/record_draft.js'));
   const p=D.buildPrompt({area:'subject',subject:'음악',evidence:[],traits:['성실함','수업 태도 바름','꾸준히 향상됨','자기주도적임'],targetBytes:1500,maxChars:500});

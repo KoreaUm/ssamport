@@ -389,6 +389,8 @@ contextBridge.exposeInMainWorld('nativeApi', {
   recordDraftGenerate: (payload) => ipcRenderer.invoke('record-draft-generate', payload),
   recordDraftPreview: (payload) => ipcRenderer.invoke('record-draft-preview', payload),
   recordDraftEngine: () => ipcRenderer.invoke('record-draft-engine'),
+  recordSentenceRewrite: (d) => ipcRenderer.invoke('record-sentence-rewrite', d),
+  recordDraftExport: (d) => ipcRenderer.invoke('record-draft-export', d),
   recordDraftBatchList: () => ipcRenderer.invoke('record-draft-batch-list'),
   recordDraftBatchCreate: (d) => ipcRenderer.invoke('record-draft-batch-create', d),
   recordDraftBatchCheck: (id) => ipcRenderer.invoke('record-draft-batch-check', id),

@@ -3467,6 +3467,67 @@ ipcMain.handle('record-draft-engine', () => {
   return { cloud: route.cloud, provider: route.provider, model: route.model, local: route.local };
 });
 
+// 생기부용 AI 호출. 클라우드면 runAiProvider의 마지막 관문(이름·학번 가림)을 거치고, 아니면 로컬 AI를 쓴다.
+async function askRecordAi(route, system, userText, temperature = 0.3) {
+  if (route.cloud) {
+    const r = await runAiProvider(route.provider, route.apiKey, route.model, '', { system, userPrompt: userText, maxTokens: 1600, json: true });
+    return r.error ? { error: r.error } : { raw: r.result || '' };
+  }
+  const status = await getOllamaStatus(route.local);
+  if (!status.ready) return { error: (status.message || '로컬 AI가 아직 준비되지 않았습니다.') + ' 설정 → AI에서 클라우드 AI 키를 넣거나 로컬 AI를 준비해 주세요.' };
+  const r = await requestOllamaJson('/api/generate', { model: getOllamaModelForEngine(route.local), stream: false, think: false, format: 'json', prompt: system + '\n\n' + userText, options: { temperature, num_ctx: 8192, num_predict: 1400 } }, 240000);
+  return r.ok ? { raw: r.data?.response || '' } : { error: r.error || '로컬 AI 호출에 실패했습니다.' };
+}
+
+// 다른 학생과 겹친 문장 하나를 다시 쓴다. payload는 문장 만들기와 같은 근거 묶음, others는 겹치면 안 되는 다른 학생들 문장.
+// 결과가 아직 겹치거나 숫자를 지어냈거나 기재 불가 표현이 있으면 이유를 알려 주고 최대 두 번 더 묻는다. 저장은 하지 않는다.
+ipcMain.handle('record-sentence-rewrite', async (e, { payload = {}, sentence = '', context = '', others = [], maxBytes = 0 } = {}) => {
+  try {
+    const similarity = require('./src/record_similarity');
+    const rules = require('./src/record_rules');
+    const route = resolveRecordAiRoute();
+    const area = recordDraft.AREA_GUIDE[payload.area] ? payload.area : 'subject';
+    const roster = loadAiRoster();
+    const mask = (t, n) => aiPrivacy.maskStudentText(String(t || '').slice(0, n), roster);
+    const source = mask(sentence, 1500).trim();
+    if (!source) return { error: '고칠 문장이 없습니다.' };
+    const full = await useReportSummaries(payload, route);
+    const evidence = (Array.isArray(full.evidence) ? full.evidence : []).slice(0, 12).map((x, i) => ({ id: `E${i + 1}`, kind: String(x.kind || '').slice(0, 20), date: '', text: mask(x.text, 600) }));
+    const memo = mask(payload.memo, 1000).trim();
+    if (memo) evidence.push({ id: 'M1', kind: '교사 메모', date: '', text: memo });
+    const traits = (Array.isArray(payload.traits) ? payload.traits : []).slice(0, 20).map(t => mask(t, 40).trim()).filter(Boolean);
+    const pool = (Array.isArray(others) ? others : []).map(t => String(t || '').trim()).filter(Boolean).slice(0, 5000);
+    const poolSentences = similarity.sentencesOf([{ key: 'others', studentId: 'other', text: pool.join('\n') }]);
+    const size = recordDraft.measure(source).bytes;
+    const top = Math.max(60, Math.min(Math.round(size * 1.25), Number(maxBytes) || Infinity));
+    const prompt = recordDraft.buildRewritePrompt({ area, subject: mask(payload.subject, 40), sentence: source, context: mask(context, 1500).trim(), evidence, traits,
+      avoid: pool.slice(0, 6).map(t => mask(t, 400)), minBytes: Math.min(Math.round(size * 0.75), top), maxBytes: top });
+    const problem = text => {
+      if (!text) return { rank: 9, msg: 'AI가 문장을 돌려주지 않았습니다' };
+      const nums = recordDraft.newNumbers(text, [source, memo, ...evidence.map(x => x.text)]);
+      if (nums.length) return { rank: 5, msg: `근거에 없는 숫자(${nums.slice(0, 3).join(', ')})가 들어갔습니다`, block: true };
+      const bad = rules.check(text, { area }).issues.filter(i => i.severity === 'error');
+      if (bad.length) return { rank: 4, msg: `기재할 수 없는 표현(${bad[0].match})이 있습니다`, block: true };
+      const hit = similarity.stillSimilar(text, 'me', poolSentences);
+      if (hit) return { rank: 3, msg: `다른 학생 문장과 아직 겹칩니다: "${hit.text}"`, show: '다른 학생 문장과 아직 비슷합니다' };
+      if (recordDraft.measure(text).bytes > top * 1.1) return { rank: 2, msg: `${top}바이트보다 깁니다`, show: '원래 문장보다 깁니다' };
+      return null;
+    };
+    let best = null, extra = '';
+    for (let i = 0; i < 3; i++) {
+      const r = await askRecordAi(route, prompt.system, prompt.user + extra, 0.7);
+      if (r.error) { if (best) break; return { error: r.error }; }
+      const text = recordDraft.cleanSentence(aiPrivacy.maskStudentText(recordDraft.parseRewrite(r.raw), roster));
+      const p = problem(text);
+      if (!best || (p ? p.rank : 0) < best.rank) best = { text, rank: p ? p.rank : 0, issue: p ? p.show || p.msg : '', block: !!(p && p.block) };
+      if (!p) break;
+      extra = `\n\n직전 답: ${mask(text, 600) || '(없음)'}\n문제: ${mask(p.msg, 600)}. 이 점을 고쳐 완전히 다른 문장 구조로 다시 써 주세요.`;
+    }
+    if (!best.text || best.block) return { failed: true, issue: best.issue || 'AI가 문장을 만들지 못했습니다' };
+    return { text: best.text, issue: best.issue };
+  } catch (err) { return { error: err.message }; }
+});
+
 ipcMain.handle('record-draft-generate', async (e, payload = {}) => {
   try {
     const route = resolveRecordAiRoute();
@@ -3474,16 +3535,7 @@ ipcMain.handle('record-draft-generate', async (e, payload = {}) => {
     if (!validIds.some(id => /^[EM]/.test(id)) && !validIds.some(id => /^T/.test(id))) {
       return { error: '근거로 쓸 관찰 기록, 수행평가, 메모, 특성 중 하나 이상을 골라 주세요.' };
     }
-    const ask = async (userText) => {
-      if (route.cloud) {
-        const r = await runAiProvider(route.provider, route.apiKey, route.model, '', { system: prompt.system, userPrompt: userText, maxTokens: 1600, json: true });
-        return r.error ? { error: r.error } : { raw: r.result || '' };
-      }
-      const status = await getOllamaStatus(route.local);
-      if (!status.ready) return { error: (status.message || '로컬 AI가 아직 준비되지 않았습니다.') + ' 설정 → AI에서 클라우드 AI 키를 넣거나 로컬 AI를 준비해 주세요.' };
-      const r = await requestOllamaJson('/api/generate', { model: getOllamaModelForEngine(route.local), stream: false, think: false, format: 'json', prompt: prompt.system + '\n\n' + userText, options: { temperature: 0.3, num_ctx: 8192, num_predict: 1400 } }, 240000);
-      return r.ok ? { raw: r.data?.response || '' } : { error: r.error || '로컬 AI 호출에 실패했습니다.' };
-    };
+    const ask = userText => askRecordAi(route, prompt.system, userText);
     const first = await ask(prompt.user);
     if (first.error) return { error: first.error };
     let parsed = cleanDraft(recordDraft.parseResult(first.raw, validIds), roster);
@@ -3516,6 +3568,26 @@ ipcMain.handle('record-draft-generate', async (e, payload = {}) => {
   } catch (err) { return { error: err.message }; }
 });
 
+// 화면에 보이는 생기부 문장을 엑셀로 저장한다(이 PC에만, 밖으로 보내지 않음).
+ipcMain.handle('record-draft-export', async (e, { rows = [], nameParts = [], titles = {} } = {}) => {
+  try {
+    const recordExport = require('./src/record_export');
+    const buf = recordExport.buildWorkbook(Array.isArray(rows) ? rows : [], titles || {});
+    const res = await dialog.showSaveDialog(mainWindow, {
+      title: '생기부 엑셀 저장',
+      defaultPath: path.join(app.getPath('documents'), recordExport.fileName(nameParts)),
+      filters: [{ name: '엑셀 파일', extensions: ['xlsx'] }]
+    });
+    setTimeout(refocusMainWindow, 0);
+    if (res.canceled || !res.filePath) return { canceled: true };
+    fs.writeFileSync(res.filePath, buf);
+    return { ok: true, path: res.filePath };
+  } catch (err) {
+    if (['EBUSY', 'EPERM', 'EACCES'].includes(err.code)) return { error: '파일을 저장하지 못했습니다. 같은 이름의 엑셀 파일이 열려 있으면 닫고 다시 해 주세요.' };
+    return { error: err.message };
+  }
+});
+
 // ── 싸게 만들기(배치 API) ──────────────────────────────────
 // 학생마다 가린 지시문을 한 번에 맡기고, 나중에 화면이 열릴 때 결과를 받아 record_drafts에 저장한다.
 // 작업 목록에는 결과를 학생에게 되돌리는 데 필요한 것(학생 번호, 근거 번호, 가명→이름 짝)만 이 PC에 둔다.
@@ -3523,7 +3595,7 @@ const RECORD_BATCH_KEY = 'record_draft_batch_jobs';
 function loadRecordBatchJobs() { try { return JSON.parse(db.getSetting(RECORD_BATCH_KEY, '[]')) || []; } catch { return []; } }
 function saveRecordBatchJobs(jobs) { db.setSetting(RECORD_BATCH_KEY, JSON.stringify(jobs)); }
 function publicRecordBatchJob(j) {
-  return { id: j.id, provider: j.provider, model: j.model, subject: j.subject, createdAt: j.createdAt, checkedAt: j.checkedAt || 0, students: j.items.map(it => it.studentId) };
+  return { id: j.id, provider: j.provider, model: j.model, area: j.area || 'subject', subject: j.subject, createdAt: j.createdAt, checkedAt: j.checkedAt || 0, students: j.items.map(it => it.studentId) };
 }
 function recordBatchKey(route) {
   const key = String((route.provider ? aiKeyFor(route.provider) : '') || route.apiKey || '').replace(/[\r\n\t\s]+/g, '').trim();
@@ -3536,8 +3608,9 @@ function koStamp() {
 
 ipcMain.handle('record-draft-batch-list', () => loadRecordBatchJobs().map(publicRecordBatchJob));
 
-ipcMain.handle('record-draft-batch-create', async (e, { subject = '', entries = [] } = {}) => {
+ipcMain.handle('record-draft-batch-create', async (e, { area = 'subject', subject = '', entries = [] } = {}) => {
   try {
+    if (!recordDraft.AREA_GUIDE[area]) return { error: '알 수 없는 영역입니다.' };
     const route = resolveRecordAiRoute();
     if (!route.cloud || !recordBatch.PROVIDERS.includes(route.provider)) return { error: '싸게 만들기는 설정 → AI에서 Gemini나 Claude 키를 쓸 때만 됩니다.' };
     const apiKey = recordBatchKey(route);
@@ -3561,7 +3634,7 @@ ipcMain.handle('record-draft-batch-create', async (e, { subject = '', entries = 
     const remote = recordBatch.parseCreate(route.provider, json);
     if (!remote) return { error: '작업 번호를 받지 못했습니다. 잠시 뒤 다시 시도해 주세요.' };
     const job = {
-      id: require('crypto').randomUUID(), provider: route.provider, model: route.model, remote, subject: String(subject || '').trim(), area: 'subject', createdAt: Date.now(),
+      id: require('crypto').randomUUID(), provider: route.provider, model: route.model, remote, subject: String(subject || '').trim(), area, createdAt: Date.now(),
       items: items.map(({ system, user, ...keep }) => keep)
     };
     saveRecordBatchJobs([...loadRecordBatchJobs(), job]);
@@ -3609,11 +3682,12 @@ ipcMain.handle('record-draft-batch-check', async (e, id) => {
       if (recordDraft.looksLikeRefusal(parsed, r.text)) { out.failed.push({ studentId: item.studentId, error: 'AI가 생기부 문장 대신 안내 글을 돌려줬습니다.' }); continue; }
       if (item.range) parsed = recordDraft.trimToMax((parsed.text && item.range.min && recordDraft.fitByDropping(parsed, item.range)) || parsed, item.range);
       if (!parsed.text) { out.failed.push({ studentId: item.studentId, error: 'AI가 문장을 만들지 못했습니다.' }); continue; }
-      const key = `${item.studentId}|subject|${job.subject}`;
+      const jobArea = job.area || 'subject';
+      const key = `${item.studentId}|${jobArea}|${job.subject}`;
       const prev = drafts[key];
       // 맡긴 뒤에 선생님이 직접 고쳐 저장한 학생은 덮어쓰지 않는다.
       if (prev && Number(prev.savedTs || 0) > job.createdAt) { out.kept.push(item.studentId); continue; }
-      drafts[key] = { text: parsed.text, memo: (prev && prev.memo) || '', traits: (prev && prev.traits) || [], subject: job.subject, area: 'subject', confirmed: false, savedAt: koStamp(), savedTs: Date.now(), batch: true,
+      drafts[key] = { text: parsed.text, memo: (prev && prev.memo) || '', traits: (prev && prev.traits) || [], subject: job.subject, area: jobArea, confirmed: false, savedAt: koStamp(), savedTs: Date.now(), batch: true,
         noEvidence: parsed.sentences.filter(x => !x.evidence.length).length };
       out.saved.push(item.studentId);
     }

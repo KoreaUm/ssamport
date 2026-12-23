@@ -11,10 +11,13 @@ for(const [channel,handler] of Object.entries({
  'get-daily-memos':()=>[],'get-daily-memo':(_,d)=>memos.get(d)||'',
  'set-daily-memo':(_,d,v)=>{memos.set(d,v);return true;},
  'get-timetable':()=>timetable,'replace-timetable':(_,data)=>{timetable=data;return true;},
- 'get-observations':()=>[{id:7,student_id:1,date:'2026-04-12',subject:'수학',content:'꼭짓점 이동을 모둠원에게 설명함'}],'get-assessment-scores':()=>[],
+ 'get-counseling':()=>[{id:3,student_id:1,date:'2026-05-02',type:'개인',content:'상담비공개내용',result:''}],
+ 'get-observations':()=>[{id:7,student_id:1,date:'2026-04-12',subject:'수학',content:'꼭짓점 이동을 모둠원에게 설명함'},...(global.areaObs||[])],'get-assessment-scores':()=>[],
  'get-reports':()=>reports,'add-report':(_,d)=>{reports.push({...d,id:reports.length+20});return reports.length+19;},
  'report-extract-file':(_,p)=>({ok:true,name:'1번_보고서.txt',sourceType:'text',text:'포물선 모양 분수대를 관찰하고 식으로 나타냈다',studentId:1}),
  'record-draft-engine':()=>({cloud:true,provider:'gemini'}),
+ 'record-sentence-rewrite':(_,d)=>{(global.rewrites=global.rewrites||[]).push(d);return {text:'박자를 손뼉으로 나누어 치며 친구의 연습을 도움.',issue:''};},
+ 'record-draft-export':(_,d)=>{global.lastExport=d;return {ok:true,path:'/tmp/x.xlsx'};},
  'record-draft-batch-list':()=>batchJobs,
  'record-draft-batch-create':(_,d)=>{global.lastBatch=d;const job={id:'j1',provider:'gemini',subject:d.subject,createdAt:Date.now(),students:d.entries.map(e=>e.studentId)};batchJobs.push(job);return {ok:true,job,skipped:[]};},
  'record-draft-batch-check':(_,id)=>{batchJobs.splice(0);const dr=JSON.parse(settings.record_drafts||'{}');dr['1|subject|수학']={text:'배치로 만든 문장임.',confirmed:false,savedAt:'12/12 09:00',savedTs:Date.now()};settings.record_drafts=JSON.stringify(dr);return {state:'done',saved:[1],kept:[],failed:[]};},
@@ -122,6 +125,7 @@ app.whenReady().then(async()=>{
  if(!document.getElementById('rb-run').disabled)throw Error('finished student still selected');
  const ta=document.querySelector('.rb-text[data-id="1"]');ta.value='표에서 고친 문장임.';ta.oninput();
  if(document.getElementById('rb-saveall').disabled)throw Error('save all not enabled');
+ await document.getElementById('rd-export').onclick();
  await document.getElementById('rb-saveall').onclick();
  const d=JSON.parse(await api.getSetting('record_drafts','{}'))['1|subject|수학'];
  if(d.text!=='표에서 고친 문장임.')throw Error('save all did not persist');
@@ -136,10 +140,89 @@ app.whenReady().then(async()=>{
  document.querySelector('.rb-open[data-id="1"]').click();
  if(document.getElementById('rd-final').value!=='배치로 만든 문장임.')throw Error('open from batch did not load draft');
  })()`);
+ const ex=global.lastExport.rows.find(r=>r.number===1);
+ assert.equal(ex.text,'표에서 고친 문장임.');assert.equal(ex.state,'확인 필요');assert.equal(ex.savedAt,'저장 안 됨');assert(ex.bytes>0);assert.equal(global.lastExport.rows.length,2);
  assert(global.draftPayloads.some(p=>!p.evidence.length&&p.traits.join()==='성실함'),'traits-only student was not generated');
  assert.equal(global.lastDraftPayload.evidence[0].ref,'ob:7');assert.deepEqual(global.lastDraftPayload.traits,['탐구심 강함']);
  assert.match(settings.record_drafts,/배치로 만든 문장임/);assert.equal(global.lastBatch.entries[0].payload.subject,'수학');
  const rpEv=global.lastDraftPayload.evidence.find(e=>e.ref==='rp:9');
+ {
+ const before=JSON.parse(settings.record_drafts)['1|subject|수학'].text;
+ global.areaObs=[{id:8,student_id:1,date:'2026-06-01',subject:'동아리',content:'토론 진행을 맡음'},{id:10,student_id:1,date:'2026-06-02',subject:'진로',content:'직업인 면담 질문을 준비함'}];
+ global.draftPayloads=[];
+ await win.webContents.executeJavaScript(`(async()=>{
+ window.confirm=()=>true;const $=id=>document.getElementById(id),area=k=>document.querySelector('#rd-area [data-area="'+k+'"]').click();
+ await __pages.record_draft.render($('page-content'));await __pages.record_draft.init();
+ document.querySelector('#rd-mode [data-mode="one"]').click();
+ area('club');
+ if(!$('rd-subject')||$('rd-final'))throw Error('club should ask for a name and start empty');
+ $('rd-subject').value='토론반';$('rd-subject').onchange({target:$('rd-subject')});
+ if(!$('rd-ev').textContent.includes('토론 진행')||$('rd-ev').textContent.includes('꼭짓점'))throw Error('club evidence not filtered');
+ $('rd-all').checked=true;$('rd-all').onchange({target:$('rd-all')});
+ const cb=document.querySelector('#rd-ev input[data-ref="ob:7"]');if(!cb||cb.checked)throw Error('other records must be shown unchecked');
+ if($('rd-ev').textContent.includes('상담비공개'))throw Error('counseling shown for club');
+ await $('rd-gen').onclick();await new Promise(r=>setTimeout(r,50));
+ area('behavior');
+ if($('rd-subject'))throw Error('behavior has no subject box');
+ if($('rd-target').max!=='900')throw Error('behavior limit should be 900 bytes');
+ if(!document.querySelector('.rd-trait[data-t="예의 바름"]'))throw Error('behavior traits missing');
+ $('rd-all').checked=true;$('rd-all').onchange({target:$('rd-all')});
+ const co=document.querySelector('#rd-ev input[data-ref="co:3"]');if(!co||co.checked)throw Error('counseling must be shown unchecked');
+ await $('rd-gen').onclick();await new Promise(r=>setTimeout(r,50));
+ document.querySelector('#rd-mode [data-mode="many"]').click();
+ area('career');
+ if($('rb-subject'))throw Error('career has no subject box in batch');
+ if($('rb-run').disabled)throw Error('career student with a record should be preselected');
+ await $('rb-run').onclick();await $('rd-export').onclick();
+ area('autonomy');if(!$('rb-run').disabled)throw Error('no autonomy record, nothing to preselect');
+ area('subject');if(document.querySelector('.rb-text[data-id="1"]').value!==${JSON.stringify(before)})throw Error('subject draft lost');
+ })()`);
+ const P=k=>global.draftPayloads.find(p=>p.area===k);
+ assert.deepEqual(P('club').evidence.map(e=>e.ref),['ob:8']);assert.equal(P('club').subject,'토론반');
+ assert.deepEqual(P('behavior').evidence.map(e=>e.ref),['ob:7','ob:8','ob:10']);assert.equal(P('behavior').maxChars,300);
+ assert.deepEqual(P('career').evidence.map(e=>e.ref),['ob:10']);assert(!JSON.stringify(global.draftPayloads).includes('상담비공개'));
+ const dr=JSON.parse(settings.record_drafts);for(const k of ['1|club|토론반','1|behavior|','1|career|'])assert(dr[k]&&dr[k].area===k.split('|')[1],k);
+ assert.equal(dr['1|subject|수학'].text,before);assert.equal(global.lastExport.titles.text,'진로활동 특기사항');
+ global.areaObs=[];settings.record_draft_area='subject';
+ // 학생끼리 비슷한 문장 찾기 → 그 자리에서 고치기
+ const both='모둠원의 의견을 끝까지 듣고 정리하여 발표함.';const dr2=JSON.parse(settings.record_drafts);const keep=dr2['1|subject|수학'];
+ dr2['1|subject|수학']={...keep,text:'첫 학생만의 문장을 적어 둠. '+both,confirmed:true};dr2['2|subject|수학']={text:both+' 둘째 학생의 다른 내용도 있음.',confirmed:true};settings.record_drafts=JSON.stringify(dr2);
+ await win.webContents.executeJavaScript(fs.readFileSync(path.join(root,'src/record_similarity.js'),'utf8')+';void 0');
+ await win.webContents.executeJavaScript(`(async()=>{
+ const $=id=>document.getElementById(id);
+ await __pages.record_draft.render($('page-content'));await __pages.record_draft.init();
+ await $('rd-similar').onclick();
+ if(!$('qs-out').textContent.includes('같은 문장')||!$('qs-out').textContent.includes('1묶음'))throw Error('same sentence not found: '+$('qs-out').textContent);
+ [...document.querySelectorAll('.qs-edit')].find(b=>b.parentElement.textContent.includes('2번')).click();
+ $('qs-text').value='발표 순서를 나누어 맡고 자료를 손수 만들어 옴.';
+ await $('qs-save').onclick();
+ if(!$('qs-out').textContent.includes('겹치는 문장이 없습니다'))throw Error('still similar after fix');
+ closeModal();
+ })()`);
+ const dr3=JSON.parse(settings.record_drafts);
+ // AI로 모두 고치기: 확인한 학생 문장은 두고, 고른 것만 저장
+ settings.record_drafts=JSON.stringify({...dr3,'1|subject|수학':{...dr3['1|subject|수학'],confirmed:true},'2|subject|수학':{text:both+' 둘째 학생의 다른 내용도 있음.',confirmed:false}});
+ await win.webContents.executeJavaScript(`(async()=>{
+ const $=id=>document.getElementById(id);window.confirm=()=>true;
+ await __pages.record_draft.render($('page-content'));await __pages.record_draft.init();
+ await $('rd-similar').onclick();
+ if(!$('qs-ai-all').textContent.includes('(1개)'))throw Error('one sentence should be rewritten');
+ await $('qs-ai-all').onclick();
+ if(!$('qs-out').textContent.includes('아직 저장하지 않았습니다'))throw Error('review step missing');
+ if(JSON.parse(await api.getSetting('record_drafts','{}'))['2|subject|수학'].text.includes('손뼉'))throw Error('saved before review');
+ closeModal();await $('rd-similar').onclick();
+ if(!$('qa-save'))throw Error('paid result lost after closing');
+ await $('qa-save').onclick();
+ if(!$('qs-out').textContent.includes('겹치는 문장이 없습니다'))throw Error('still similar after AI fix');
+ closeModal();
+ })()`);
+ const dr4=JSON.parse(settings.record_drafts);
+ assert.equal(dr4['2|subject|수학'].text,'박자를 손뼉으로 나누어 치며 친구의 연습을 도움. 둘째 학생의 다른 내용도 있음.');assert(dr4['1|subject|수학'].confirmed);
+ assert.equal(global.rewrites.length,1);assert(global.rewrites[0].others.includes(both));assert.equal(global.rewrites[0].context.trim(),'둘째 학생의 다른 내용도 있음.');
+ assert.equal(dr3['2|subject|수학'].text,'발표 순서를 나누어 맡고 자료를 손수 만들어 옴. 둘째 학생의 다른 내용도 있음.');assert.equal(dr3['2|subject|수학'].confirmed,false);
+ assert.equal(dr3['1|subject|수학'].confirmed,true);
+ dr3['1|subject|수학']=keep;delete dr3['2|subject|수학'];settings.record_drafts=JSON.stringify(dr3);
+ }
  assert(rpEv&&rpEv.kind==='학생 보고서'&&/교사 평가: 자료 해석이 정확함/.test(rpEv.text),'report sent as evidence with teacher note');
  await win.webContents.executeJavaScript(fs.readFileSync(path.join(root,'src/pages/student_reports.js'),'utf8')+';void 0');
  await win.webContents.executeJavaScript(`(async()=>{
