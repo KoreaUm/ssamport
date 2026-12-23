@@ -13,7 +13,9 @@
     "release:mac": "./release_auto_mac.sh",
     "notice:publish": "node scripts/publish-release-notice.js",
     "test": "node tests/run.cjs",
-    "test:smoke": "electron tests/electron-smoke.cjs"
+    "test:smoke": "electron tests/electron-smoke.cjs",
+    "check:school": "electron tests/school-live-check.cjs",
+    "test:rules": "node tests/rules/run.cjs"
   },
   "dependencies": {
     "@xmldom/xmldom": "^0.9.10",
@@ -22,11 +24,13 @@
     "firebase": "^12.12.1",
     "iconv-lite": "^0.6.3",
     "pdf-parse": "^1.1.1",
+    "qrcode-generator": "^2.0.4",
     "tesseract.js": "^7.0.0",
     "xlsx": "^0.18.5",
     "yauzl": "^3.3.0"
   },
   "devDependencies": {
+    "@firebase/rules-unit-testing": "^5.0.2",
     "electron": "^29.4.6",
     "electron-builder": "^24.13.3",
     "firebase-admin": "^12.7.0"

@@ -25,6 +25,7 @@ async function render(container) {
       <div class="page-header flex items-center justify-between gap-3 flex-wrap">
         <h1 class="page-header-title">회원 관리</h1>
         <div class="flex gap-2 flex-wrap">
+          ${window.schoolNet?.enabled ? '<button class="btn btn-secondary btn-sm" id="user-management-schools">학교 개설 관리</button>' : ''}
           <button class="btn btn-secondary btn-sm" id="user-management-refresh">새로고침</button>
           <button class="btn btn-primary btn-sm" id="user-management-back">설정으로 돌아가기</button>
         </div>
@@ -60,7 +61,7 @@ async function render(container) {
         <div class="settings-head">
           <div>
             <div class="settings-title">성적관리 비밀번호</div>
-            <div class="settings-note">성적관리 권한이 있는 교사도 이 비밀번호를 입력해야 페이지에 들어갈 수 있습니다. 기본값: cndwntkdrh1234</div>
+            <div class="settings-note">성적관리 권한이 있는 교사도 이 비밀번호를 입력해야 페이지에 들어갈 수 있습니다. 비밀번호를 정하기 전에는 아무도 들어갈 수 없습니다.</div>
           </div>
         </div>
         <div class="form-row">
@@ -114,6 +115,8 @@ async function init() {
   document.getElementById('user-management-back')?.addEventListener('click', () => {
     if (window.navigateTo) window.navigateTo('settings');
   });
+
+  document.getElementById('user-management-schools')?.addEventListener('click', () => window.navigateTo('school_admin'));
 
   document.getElementById('user-management-refresh')?.addEventListener('click', async () => {
     await loadUsers(true);
@@ -287,7 +290,7 @@ function renderUserList() {
           ${user.uid === state?.uid ? '<span class="settings-note">내 계정</span>' : ''}
           ${!user.deleted && user.gradeAccess ? `<button class="btn btn-secondary btn-sm user-grade-off-btn" data-uid="${escapeHtml(user.uid)}">성적권한 해제</button>` : ''}
           ${!user.deleted && !user.gradeAccess ? `<button class="btn btn-primary btn-sm user-grade-on-btn" data-uid="${escapeHtml(user.uid)}">성적권한 부여</button>` : ''}
-          ${!user.deleted ? `<button class="btn btn-secondary btn-sm user-reset-pw-btn" data-uid="${escapeHtml(user.uid)}" data-email="${escapeHtml(user.email)}" data-name="${escapeHtml(user.displayName || user.email)}">비밀번호 초기화</button>` : ''}
+          ${!user.deleted ? `<button class="btn btn-secondary btn-sm user-reset-pw-btn" data-uid="${escapeHtml(user.uid)}" data-email="${escapeHtml(user.email)}" data-name="${escapeHtml(user.displayName || user.email)}">재설정 메일 보내기</button>` : ''}
           ${user.uid !== state?.uid && !user.deleted && user.active ? `<button class="btn btn-secondary btn-sm user-disable-btn" data-uid="${escapeHtml(user.uid)}">사용 중지</button>` : ''}
           ${user.uid !== state?.uid && !user.deleted && !user.active ? `<button class="btn btn-primary btn-sm user-enable-btn" data-uid="${escapeHtml(user.uid)}">다시 허용</button>` : ''}
           ${user.uid !== state?.uid && !user.deleted ? `<button class="btn btn-danger btn-sm user-delete-btn" data-uid="${escapeHtml(user.uid)}" data-name="${escapeHtml(user.displayName || user.email)}">계정 삭제</button>` : ''}
@@ -311,13 +314,13 @@ function renderUserList() {
   root.querySelectorAll('.user-reset-pw-btn').forEach((button) => {
     button.addEventListener('click', async () => {
       const targetName = button.dataset.name || button.dataset.email;
-      if (!confirm(`${targetName}의 비밀번호를 000000으로 초기화할까요?\n\n초기화 후 사용자에게 새 비밀번호(000000)를 알려주세요.`)) return;
+      if (!confirm(`${targetName}에게 비밀번호 재설정 메일을 보낼까요?\n\n받는 주소: ${button.dataset.email}\n메일의 링크에서 본인이 새 비밀번호를 정합니다. 그전까지는 기존 비밀번호가 유지됩니다.`)) return;
       try {
         button.disabled = true;
-        await window.appAuthAdminResetPassword(button.dataset.uid);
-        toast(`${targetName}의 비밀번호가 000000으로 초기화되었습니다.`, 'success');
+        await window.appAuthAdminSendPasswordReset(button.dataset.email);
+        toast(`${targetName}에게 재설정 메일을 요청했습니다. 스팸함도 확인하도록 안내해 주세요.`, 'success');
       } catch (error) {
-        toast(error?.message || '비밀번호 초기화에 실패했습니다.', 'error');
+        toast(error?.message || '재설정 메일을 보내지 못했습니다.', 'error');
       } finally {
         button.disabled = false;
       }

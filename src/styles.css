@@ -3212,3 +3212,30 @@ input.todo-chk, input.todo-check { border-radius: 50%; }
 #help-btn.active { background: var(--accent-l); color: var(--accent-d); }
 /* 창이 낮아 대화상자가 상단 막대와 겹칠 때도 대화상자를 누를 수 있게 한다 */
 body:has(.modal-overlay) #topbar { -webkit-app-region: no-drag; }
+
+/* ── 부서실 ── */
+.dr-tabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 16px; }
+.dr-row { padding: 12px 0; border-top: 1px solid var(--border); }
+.dr-people { display: grid; grid-template-columns: 110px 1fr; }
+.dr-people > div { padding: 10px 0; border-top: 1px solid var(--border); min-width: 0; }
+.dr-task { display: flex; align-items: center; gap: 8px; width: 100%; padding: 5px 8px; border: 0; border-radius: 8px; background: transparent; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.dr-task:hover, .dr-task:focus-visible { background: var(--hover-md); }
+.dr-task .dr-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dr-all { display: grid; grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); gap: 0 16px; align-items: start; }
+.dr-link { padding: 0; border: 0; background: none; color: var(--accent-d); font: inherit; font-weight: 700; cursor: pointer; }
+.dr-link:hover, .dr-link:focus-visible { text-decoration: underline; }
+.dr-line { display: flex; align-items: center; gap: 8px; padding: 5px 0; }
+.dr-line .dr-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dr-cal { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); border-left: 1px solid var(--border); border-top: 1px solid var(--border); }
+.dr-cal > div { border-right: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+.dr-dow { padding: 6px; text-align: center; font-size: 13px; color: var(--text2); }
+.dr-day { min-height: 96px; padding: 4px; }
+.dr-day.out { background: var(--bg2); }
+.dr-num { min-width: 26px; height: 26px; border: 0; border-radius: 13px; background: transparent; color: var(--text2); font-size: 13px; }
+button.dr-num { cursor: pointer; }
+button.dr-num:hover { background: var(--hover-md); }
+.dr-day.today .dr-num { background: var(--accent); color: #fff; }
+.dr-chip { display: block; width: 100%; margin-top: 2px; padding: 2px 6px; border: 0; border-radius: 6px; background: var(--accent-l); color: var(--accent-d); font: inherit; font-size: 12.5px; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+button.dr-chip { cursor: pointer; }
+.dr-chip.done { background: var(--bg2); color: var(--text3); text-decoration: line-through; }
+.dr-chip.check { background: var(--warning-l); color: var(--warning); }

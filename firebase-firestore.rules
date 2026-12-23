@@ -91,6 +91,178 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    // ── 학교 네트워크 (docs/school-network-design.md) ─────────────────────
+    // 권한은 서버 함수만 쓰는 schools/{s}/members/{uid} 문서로만 판단한다.
+    // 앱 관리자(isAdmin)라도 부서 내용은 볼 수 없다.
+    match /memberships/{userId} {
+      allow get: if isSelf(userId);
+      allow list, write: if false;
+    }
+
+    // 2단계 인증 정보는 본인도 읽을 수 없다.
+    match /managerMfa/{userId} {
+      allow read, write: if false;
+    }
+
+    match /schoolApplications/{docId} {
+      allow read: if isAdmin() || (signedIn() && resource.data.applicantUid == request.auth.uid);
+      allow write: if false;
+    }
+
+    match /schools/{s} {
+      function me() {
+        return get(/databases/$(database)/documents/schools/$(s)/members/$(request.auth.uid)).data;
+      }
+
+      function accountOk() {
+        return signedIn() && request.auth.token.email_verified == true &&
+          myUserDoc().data.active == true && myUserDoc().data.get('deleted', false) == false;
+      }
+
+      function isMember() {
+        return accountOk() && me().status == 'active' &&
+          get(/databases/$(database)/documents/schools/$(s)).data.status == 'active';
+      }
+
+      function isManager() { return isMember() && me().isManager == true; }
+      function isLeader() { return isMember() && me().isLeader == true; }
+      function inDept(d) { return isMember() && d in me().depts; }
+      function isHead(d) { return inDept(d) && me().depts[d] == 'head'; }
+
+      function deptOpen(d) {
+        return get(/databases/$(database)/documents/schools/$(s)/departments/$(d)).data.archived == false;
+      }
+
+      function text(value, min, max) {
+        return value is string && value.size() >= min && value.size() <= max;
+      }
+
+      function day(value) {
+        return value is string && value.matches('^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$');
+      }
+
+      // 처음 쓸 때는 작성자가 본인이어야 하고, 고칠 때는 작성자와 작성 시각을 바꿀 수 없다.
+      function stampedNew() {
+        return request.resource.data.authorUid == request.auth.uid &&
+          request.resource.data.createdAt == request.time &&
+          request.resource.data.updatedAt == request.time;
+      }
+
+      function stampedEdit() {
+        return request.resource.data.authorUid == resource.data.authorUid &&
+          request.resource.data.createdAt == resource.data.createdAt &&
+          request.resource.data.updatedAt == request.time;
+      }
+
+      allow get: if isMember() || isAdmin();
+      allow list: if isAdmin();
+      allow write: if false;
+
+      match /members/{userId} {
+        allow read: if isMember();
+        allow write: if false;
+      }
+
+      match /memberPrivate/{userId} {
+        allow get: if isManager() || (isMember() && isSelf(userId));
+        allow list: if isManager();
+        allow write: if false;
+      }
+
+      match /joinRequests/{userId} {
+        allow get: if isSelf(userId) || isManager();
+        allow list: if isManager();
+        allow write: if false;
+      }
+
+      match /invites/{docId} {
+        allow read, write: if false;
+      }
+
+      // 관리 되찾기 신청: 지금 관리자가 알아차릴 수 있어야 하고, 신청한 본인은 진행 상황을 본다.
+      match /recoveryRequests/{userId} {
+        allow get: if isManager() || (isMember() && isSelf(userId));
+        allow list: if isManager();
+        allow write: if false;
+      }
+
+      match /auditLogs/{docId} {
+        allow read: if isManager();
+        allow write: if false;
+      }
+
+      match /sharedEvents/{docId} {
+        allow read: if isMember();
+        allow write: if false;
+      }
+
+      match /departments/{d} {
+        // 부서 문서에는 이름처럼 학교 전체가 봐도 되는 것만 담는다.
+        allow read: if isMember();
+        allow write: if false;
+
+        match /notices/{docId} {
+          function validNotice() {
+            let n = request.resource.data;
+            return n.keys().hasOnly(['title', 'body', 'endDate', 'authorUid', 'createdAt', 'updatedAt']) &&
+              n.keys().hasAll(['title', 'body', 'endDate', 'authorUid', 'createdAt', 'updatedAt']) &&
+              text(n.title, 1, 100) && text(n.body, 0, 5000) && (n.endDate == '' || day(n.endDate));
+          }
+
+          allow read: if inDept(d) || isLeader();
+          allow create: if isHead(d) && deptOpen(d) && validNotice() && stampedNew();
+          allow update: if isHead(d) && deptOpen(d) && validNotice() && stampedEdit();
+          allow delete: if isHead(d) && deptOpen(d);
+        }
+
+        match /items/{docId} {
+          function validItem() {
+            let i = request.resource.data;
+            return i.keys().hasOnly(['title', 'memo', 'startDate', 'endDate', 'assigneeUid', 'status', 'shared', 'schoolYear', 'authorUid', 'createdAt', 'updatedAt']) &&
+              i.keys().hasAll(['title', 'memo', 'startDate', 'endDate', 'assigneeUid', 'status', 'shared', 'schoolYear', 'authorUid', 'createdAt', 'updatedAt']) &&
+              text(i.title, 1, 100) && text(i.memo, 0, 2000) &&
+              day(i.startDate) && day(i.endDate) && i.startDate <= i.endDate &&
+              i.status in ['planned', 'doing', 'done'] &&
+              i.shared is bool && i.schoolYear is int && i.assigneeUid is string;
+          }
+
+          // 담당자는 비워 두거나, 지금 이 부서에 있는 사람이어야 한다.
+          function validAssignee() {
+            let uid = request.resource.data.assigneeUid;
+            return uid == '' || (
+              get(/databases/$(database)/documents/schools/$(s)/members/$(uid)).data.status == 'active' &&
+              d in get(/databases/$(database)/documents/schools/$(s)/members/$(uid)).data.depts);
+          }
+
+          function isMine() {
+            return resource.data.authorUid == request.auth.uid || resource.data.assigneeUid == request.auth.uid;
+          }
+
+          allow read: if inDept(d) || isLeader();
+          allow create: if inDept(d) && deptOpen(d) && validItem() && stampedNew() && validAssignee() &&
+            (request.resource.data.shared == false || isHead(d));
+          allow update: if inDept(d) && deptOpen(d) && validItem() && stampedEdit() &&
+            (isHead(d) || (isMine() && request.resource.data.shared == resource.data.shared)) &&
+            (request.resource.data.assigneeUid == resource.data.assigneeUid || validAssignee());
+          allow delete: if deptOpen(d) && (isHead(d) || (inDept(d) && isMine()));
+        }
+
+        // '확인 필요' 표시. 교장·교감에게 보이지 않도록 업무와 다른 문서에 둔다.
+        match /checks/{itemId} {
+          allow read: if inDept(d);
+          allow create: if inDept(d) && deptOpen(d) &&
+            request.resource.data.keys().hasOnly(['note', 'authorUid', 'createdAt']) &&
+            request.resource.data.keys().hasAll(['note', 'authorUid', 'createdAt']) &&
+            text(request.resource.data.note, 0, 500) &&
+            request.resource.data.authorUid == request.auth.uid &&
+            request.resource.data.createdAt == request.time &&
+            existsAfter(/databases/$(database)/documents/schools/$(s)/departments/$(d)/items/$(itemId));
+          allow update: if false;
+          allow delete: if deptOpen(d) && (isHead(d) || (inDept(d) && resource.data.authorUid == request.auth.uid));
+        }
+      }
+    }
+
     match /feedback/{docId} {
       allow create: if signedIn() &&
         request.resource.data.userId == request.auth.uid &&

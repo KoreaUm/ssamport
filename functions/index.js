@@ -5,7 +5,6 @@ const functions = require('firebase-functions');
 admin.initializeApp();
 
 const db = admin.firestore();
-const DEFAULT_PASSWORD = 'cndwntkdrh1234';
 const SESSION_MINUTES = 15;
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
@@ -71,7 +70,8 @@ async function getSecret() {
 async function verifyPassword(password) {
   const { data } = await getSecret();
   if (!data.passwordHash || !data.passwordSalt) {
-    return String(password) === DEFAULT_PASSWORD;
+    // 기본 비밀번호를 두지 않는다. 관리자가 정하기 전에는 아무도 들어갈 수 없다.
+    throw new functions.https.HttpsError('failed-precondition', '성적관리 비밀번호가 아직 설정되지 않았습니다. 관리자가 회원 관리에서 먼저 설정해 주세요.');
   }
   return hashPassword(password, data.passwordSalt) === data.passwordHash;
 }
@@ -162,7 +162,7 @@ function sendError(res, error) {
   const code = error && error.code ? String(error.code) : 'internal';
   const status = code.includes('unauthenticated') ? 401 :
     code.includes('permission-denied') ? 403 :
-    code.includes('invalid-argument') ? 400 : 500;
+    code.includes('invalid-argument') || code.includes('failed-precondition') ? 400 : 500;
   sendJson(res, status, {
     ok: false,
     code,
@@ -207,31 +207,15 @@ exports.verifyGradesPasswordHttp = functions.https.onRequest(async (req, res) =>
   }
 });
 
-exports.adminResetPasswordHttp = functions.https.onRequest(async (req, res) => {
+// 고정된 임시 비밀번호로 바꾸던 기능은 없앴다. 새 앱은 Firebase 재설정 메일을 보낸다.
+// 이전 버전 앱이 계속 호출할 수 있으므로 주소는 남겨 두고 안내만 돌려준다.
+exports.adminResetPasswordHttp = functions.https.onRequest((req, res) => {
   if (req.method === 'OPTIONS') return sendJson(res, 204, {});
-  if (req.method !== 'POST') return sendJson(res, 405, { ok: false, message: 'POST만 지원합니다.' });
-  try {
-    const body = req.body || {};
-    const uid = await uidFromRequest(req, body);
-    const user = await getUser(uid);
-    if (!isAdmin(user)) {
-      throw new functions.https.HttpsError('permission-denied', '관리자만 사용할 수 있습니다.');
-    }
-
-    const targetUid = String(body.targetUid || '').trim();
-    if (!targetUid) {
-      throw new functions.https.HttpsError('invalid-argument', '대상 사용자 정보가 없습니다.');
-    }
-    if (targetUid === uid) {
-      throw new functions.https.HttpsError('invalid-argument', '본인 비밀번호는 초기화할 수 없습니다.');
-    }
-
-    await admin.auth().updateUser(targetUid, { password: '000000' });
-    await db.collection('users').doc(targetUid).set({ active: true }, { merge: true });
-    return sendJson(res, 200, { ok: true });
-  } catch (error) {
-    return sendError(res, error);
-  }
+  return sendJson(res, 410, {
+    ok: false,
+    code: 'reset-by-email-only',
+    message: '보안을 위해 이 초기화 방식은 중단되었습니다. 로그인 화면의 비밀번호 재설정 메일을 이용하거나 앱을 업데이트해 주세요.'
+  });
 });
 
 exports.setGradesPasswordHttp = functions.https.onRequest(async (req, res) => {
@@ -265,3 +249,39 @@ exports.setGradesPasswordHttp = functions.https.onRequest(async (req, res) => {
     return sendError(res, error);
   }
 });
+
+const { createSchoolApi, syncItem, SchoolError } = require('./school');
+const handleSchool = createSchoolApi({
+  db, FieldValue: admin.firestore.FieldValue, Timestamp: admin.firestore.Timestamp
+});
+
+// 학교 네트워크: 데이터베이스와 같은 서울 리전에 둔다.
+exports.schoolApi = functions.region('asia-northeast3').runWith({ maxInstances: 20 }).https.onRequest(async (req, res) => {
+  if (req.method === 'OPTIONS') return sendJson(res, 204, {});
+  if (req.method !== 'POST') return sendJson(res, 405, { ok: false, message: 'POST만 지원합니다.' });
+  try {
+    const idToken = readBearerToken(req, null);
+    let token;
+    try {
+      token = await admin.auth().verifyIdToken(idToken, true); // 중지되거나 로그아웃 처리된 계정도 거부
+    } catch (_) {
+      throw new SchoolError('unauthenticated', '로그인이 만료되었습니다. 다시 로그인해 주세요.', 401);
+    }
+    return sendJson(res, 200, { ok: true, ...(await handleSchool(token, req.body || {})) });
+  } catch (error) {
+    if (error instanceof SchoolError) return sendJson(res, error.status, { ok: false, code: error.code, message: error.message });
+    console.error('schoolApi', String((req.body && req.body.action) || '').slice(0, 40), error);
+    return sendJson(res, 500, { ok: false, code: 'internal', message: '처리하지 못했습니다. 잠시 후 다시 시도해 주세요.' });
+  }
+});
+
+exports.syncSchoolItem = functions.region('asia-northeast3').runWith({ maxInstances: 20, failurePolicy: true }).firestore
+  .document('schools/{schoolId}/departments/{deptId}/items/{itemId}')
+  .onWrite(async (_change, { params, timestamp }) => {
+    // 실패하면 자동으로 다시 실행되지만, 끝없이 되풀이하며 비용이 들지 않도록 하루가 지나면 멈춘다.
+    if (Date.now() - Date.parse(timestamp) > 24 * 60 * 60 * 1000) {
+      console.error('syncSchoolItem: 하루 동안 처리하지 못해 멈춤', params);
+      return;
+    }
+    await syncItem(db, params.schoolId, params.deptId, params.itemId);
+  });

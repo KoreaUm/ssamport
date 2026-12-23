@@ -941,3 +941,47 @@ test('drafts are fitted to the chosen length range and reports are summarized fo
   assert.match(main,/buildRecordDraftRequest\(await useReportSummaries\(payload, route\)\)/);
   assert.match(main,/if \(!route\.cloud \|\| !Array\.isArray\(payload\.evidence\)\) return payload;/);
 });
+
+test('no built-in passwords: grades stay locked until set and resets go by email', async () => {
+  const load=secret=>{
+    class HttpsError extends Error { constructor(code,message){super(message);this.code=code;} }
+    const updates=[];
+    const doc=(col,id)=>({
+      get:async()=>col==='users'?{exists:true,data:()=>({role:'admin'})}:{exists:!!secret.value,data:()=>secret.value},
+      set:async v=>{ if(col==='appSecrets')secret.value=v; },
+      collection:c=>({doc:i=>doc(c,i)})
+    });
+    const firestore=()=>({collection:c=>({doc:i=>doc(c,i)})});
+    firestore.FieldValue={serverTimestamp:()=>0};
+    firestore.Timestamp={fromMillis:n=>({toMillis:()=>n})};
+    const admin={initializeApp(){},firestore,auth:()=>({verifyIdToken:async()=>({uid:'u'}),updateUser:async(...a)=>updates.push(a)})};
+    const functions={https:{HttpsError,onCall:f=>f,onRequest:f=>f}};functions.region=functions.runWith=()=>functions;functions.firestore={document:()=>({onWrite:f=>f})};
+    const ctx=context({exports:{},Buffer,require:n=>n==='firebase-admin'?admin:n==='firebase-functions'?functions:n==='./school'?require(path.join(root,'functions/school.js')):require(n)});
+    vm.runInContext(read('functions/index.js'),ctx);
+    const call=async(name,body)=>{
+      const out={}; const res={set(){},status(s){out.status=s;return this;},json(b){out.body=b;}};
+      await ctx.exports[name]({method:'POST',body,get:()=>'Bearer t'},res); return out;
+    };
+    return {call,updates};
+  };
+  const {call,updates}=load({});
+  const locked=await call('verifyGradesPasswordHttp',{password:'anything',deviceId:'d'});
+  assert.equal(locked.status,400); assert.equal(locked.body.code,'failed-precondition');
+  assert.equal((await call('setGradesPasswordHttp',{password:'test-only-pw'})).status,200);
+  assert.equal((await call('verifyGradesPasswordHttp',{password:'wrong',deviceId:'d'})).status,403);
+  assert.equal((await call('verifyGradesPasswordHttp',{password:'test-only-pw',deviceId:'d'})).status,200);
+  assert.equal((await call('adminResetPasswordHttp',{targetUid:'x'})).status,410);
+  assert.equal(updates.length,0);
+
+  const sent=[];
+  const ctx=context({window:{},ensureFirebase(){},authProfile:{role:'admin'},isAdminProfile:p=>p.role==='admin',
+    normalizeEmail:v=>String(v||'').trim().toLowerCase(),parseFirebaseError:(e,m)=>m,
+    firebaseAuth:{sendPasswordResetEmail:async e=>{sent.push(e);}}});
+  vm.runInContext(section(index,'window.appAuthAdminSendPasswordReset','window.appNoticeGet'),ctx);
+  await ctx.window.appAuthAdminSendPasswordReset(' T@Example.com ');
+  assert.deepEqual(sent,['t@example.com']);
+  ctx.authProfile={role:'user'};
+  await assert.rejects(ctx.window.appAuthAdminSendPasswordReset('t@example.com'));
+  assert.equal(sent.length,1);
+  assert.doesNotMatch(read('src/pages/user_management.js'),/000000|기본값:/);
+});

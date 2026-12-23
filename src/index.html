@@ -10,14 +10,16 @@
 <script src="../node_modules/firebase/firebase-app-compat.js"></script>
 <script src="../node_modules/firebase/firebase-auth-compat.js"></script>
 <script src="../node_modules/firebase/firebase-firestore-compat.js"></script>
+<script src="../node_modules/qrcode-generator/dist/qrcode.js"></script>
 <script src="../node_modules/firebase/firebase-functions-compat.js"></script>
 <script src="firebase/config.js"></script>
+<script src="school_network.js"></script>
 <script src="app_manual.js"></script>
 <script src="official_document_rules.js"></script>
 <script src="record_rules.js"></script>
+<script src="record_similarity.js"></script>
 <link rel="stylesheet" href="school_violence.css">
 <script src="sv/core.js"></script>
-<script src="record_similarity.js"></script>
 <script src="sv/mask.js"></script>
 <script src="sv/page.js"></script>
 </head>
@@ -725,6 +727,16 @@
       return group.key + ":" + (group.items || []).filter(function (key) { return key !== "user_management"; }).join(",");
     }).join("|");
   }
+  // 학교 네트워크는 서버를 적용한 뒤 school_network.js의 ENABLED를 켜야 메뉴에 나온다.
+  if (window.schoolNet && window.schoolNet.enabled) {
+    MENU_PAGE_OPTIONS.unshift({ key: "my_school", label: "우리 학교" });
+    MENU_PAGE_OPTIONS.unshift({ key: "dept_room", label: "부서실" });
+    DEFAULT_MENU_GROUPS.find(function (group) { return group.key === "work"; }).items.unshift("dept_room", "my_school");
+    MENU_SECTIONS.work.my_school = "학교";
+    MENU_SECTIONS.work.dept_room = "학교";
+    MENU_PAGE_HINTS.dept_room = "부서 공지·업무·캘린더";
+    MENU_PAGE_HINTS.my_school = "학교 가입, 부서와 선생님 관리";
+  }
   window.APP_MENU_DEFAULTS = { pages: MENU_PAGE_OPTIONS, groups: DEFAULT_MENU_GROUPS };
 
   var MENU_GROUP_ICONS = {
@@ -803,6 +815,8 @@
         sticky_notes: "스티커 메모 포스트잇 노트 메모장 붙임",
         hwp_formatter: "한글 자동 서식 HWP 공문 양식 매크로 자동화 포맷",
         settings: "설정 환경설정 학교 날씨 메뉴 바로가기",
+        dept_room: "부서실 부서 공지 업무 현황 부서 캘린더 회의 일정 확인 필요 교무실",
+        my_school: "우리 학교 네트워크 초대 코드 가입 승인 부서 관리자",
         user_management: "회원 관리 사용자 계정 승인 차단 삭제 공지사항 공지 배포"
       };
       return {
@@ -1743,11 +1757,15 @@
     return batch.commit();
   };
 
-  window.appAuthAdminResetPassword = function (targetUid) {
+  window.appAuthAdminSendPasswordReset = function (email) {
     ensureFirebase();
     if (!isAdminProfile(authProfile)) return Promise.reject(new Error("관리자만 사용할 수 있습니다."));
-    if (!targetUid) return Promise.reject(new Error("대상 사용자 정보가 없습니다."));
-    return callGradesHttpFunction("adminResetPasswordHttp", { targetUid: targetUid });
+    var target = normalizeEmail(email);
+    if (!target) return Promise.reject(new Error("대상 사용자의 이메일이 없습니다."));
+    firebaseAuth.languageCode = "ko";
+    return firebaseAuth.sendPasswordResetEmail(target).catch(function (error) {
+      throw new Error(parseFirebaseError(error, "재설정 메일을 보내지 못했습니다. 잠시 후 다시 시도해 주세요."));
+    });
   };
 
   window.appNoticeGet = function () {
@@ -2871,7 +2889,7 @@
       currentPage = key;
       syncActiveTabs();
       var item = findMenuPage(key);
-      text("page-title", key === "dashboard" ? "대시보드" : (key === "user_management" ? "회원 관리" : (key === "feedback_admin" ? "피드백 관리" : (key === "grades" ? "성적관리" : (item ? item.label : "")))));
+      text("page-title", key === "dashboard" ? "대시보드" : (key === "user_management" ? "회원 관리" : (key === "feedback_admin" ? "피드백 관리" : (key === "school_admin" ? "학교 개설 관리" : (key === "grades" ? "성적관리" : (item ? item.label : ""))))));
       setDashboardControls(key === "dashboard");
       var content = document.getElementById("page-content");
       content.oninput = null;
