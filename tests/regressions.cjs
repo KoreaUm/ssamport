@@ -5,7 +5,8 @@ const path = require('node:path');
 const vm = require('node:vm');
 const { createRequire } = require('node:module');
 const root = path.resolve(__dirname, '..');
-const read = file => fs.readFileSync(path.join(root, file), 'utf8');
+// Windows에서 내려받으면 줄바꿈이 CRLF라서, 어디서나 같은 글로 비교하도록 맞춘다.
+const read = file => fs.readFileSync(path.join(root, file), 'utf8').replace(/\r\n/g, '\n');
 const index = read('src/index.html');
 const section = (source, start, end) => {
   const a = source.indexOf(start), b = source.indexOf(end, a + start.length);
