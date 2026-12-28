@@ -257,7 +257,7 @@ function renderUserList() {
   summary.textContent = `전체 ${userList.length}명 중 사용 중 ${activeCount}명, 사용 중지 ${blockedCount}명, 삭제 ${deletedCount}명`;
 
   const selectableUids = new Set(
-    filtered.filter((user) => user.uid !== state?.uid && !user.deleted).map((user) => user.uid)
+    filtered.filter((user) => user.uid !== state?.uid && user.role !== 'admin').map((user) => user.uid)
   );
   selectedUids.forEach((uid) => {
     if (!selectableUids.has(uid)) selectedUids.delete(uid);
@@ -270,7 +270,7 @@ function renderUserList() {
   }
 
   root.innerHTML = filtered.map((user) => {
-    const canSelect = user.uid !== state?.uid && !user.deleted;
+    const canSelect = user.uid !== state?.uid && user.role !== 'admin';
     return `
     <div class="menu-group-card" style="padding:14px 16px">
       <div class="flex justify-between gap-4 flex-wrap" style="align-items:flex-start">
@@ -293,7 +293,7 @@ function renderUserList() {
           ${!user.deleted ? `<button class="btn btn-secondary btn-sm user-reset-pw-btn" data-uid="${escapeHtml(user.uid)}" data-email="${escapeHtml(user.email)}" data-name="${escapeHtml(user.displayName || user.email)}">재설정 메일 보내기</button>` : ''}
           ${user.uid !== state?.uid && !user.deleted && user.active ? `<button class="btn btn-secondary btn-sm user-disable-btn" data-uid="${escapeHtml(user.uid)}">사용 중지</button>` : ''}
           ${user.uid !== state?.uid && !user.deleted && !user.active ? `<button class="btn btn-primary btn-sm user-enable-btn" data-uid="${escapeHtml(user.uid)}">다시 허용</button>` : ''}
-          ${user.uid !== state?.uid && !user.deleted ? `<button class="btn btn-danger btn-sm user-delete-btn" data-uid="${escapeHtml(user.uid)}" data-name="${escapeHtml(user.displayName || user.email)}">계정 삭제</button>` : ''}
+          ${user.uid !== state?.uid && user.role !== 'admin' ? `<button class="btn btn-danger btn-sm user-delete-btn" data-uid="${escapeHtml(user.uid)}" data-name="${escapeHtml(user.displayName || user.email)}">${user.deleted ? '남은 정보 지우기' : '계정 삭제'}</button>` : ''}
         </div>
       </div>
     </div>
@@ -362,10 +362,14 @@ function renderUserList() {
   root.querySelectorAll('.user-delete-btn').forEach((button) => {
     button.addEventListener('click', async () => {
       const targetName = button.dataset.name || '이 사용자';
-      const confirmed = window.confirm(`${targetName} 계정을 삭제할까요?\n\n삭제하면 이 앱에서 다시 로그인할 수 없고, 시간표/할 일 같은 연동 데이터도 함께 정리됩니다.`);
+      const confirmed = window.confirm(`${targetName} 계정을 삭제할까요?\n\n로그인 계정과 서버에 저장된 이름, 이메일, 설정, 보낸 의견을 모두 지웁니다. 되돌릴 수 없습니다.`);
       if (!confirmed) return;
-      await window.appAuthDeleteUser(button.dataset.uid);
-      toast('계정이 삭제되었습니다.', 'success');
+      button.disabled = true;
+      try {
+        if (await window.appAuthDeleteUser(button.dataset.uid)) toast('계정을 완전히 삭제했습니다.', 'success');
+      } catch (error) {
+        toast(error?.message || '계정을 삭제하지 못했습니다.', 'error');
+      }
       await loadUsers(false);
     });
   });
@@ -383,7 +387,7 @@ async function bulkDeleteSelected() {
   if (!uids.length) return;
   const targets = userList.filter((user) => uids.includes(user.uid));
   const names = targets.map((user) => user.displayName || user.email).join(', ');
-  const confirmed = window.confirm(`선택한 ${uids.length}개 계정을 삭제할까요?\n\n${names}\n\n삭제하면 이 앱에서 다시 로그인할 수 없고, 시간표/할 일 같은 연동 데이터도 함께 정리됩니다.`);
+  const confirmed = window.confirm(`선택한 ${uids.length}개 계정을 삭제할까요?\n\n${names}\n\n로그인 계정과 서버에 저장된 이름, 이메일, 설정, 보낸 의견을 모두 지웁니다. 되돌릴 수 없습니다.`);
   if (!confirmed) return;
 
   const button = document.getElementById('user-bulk-delete-btn');
@@ -392,7 +396,7 @@ async function bulkDeleteSelected() {
   let successCount = 0;
   for (const uid of uids) {
     try {
-      await window.appAuthDeleteUser(uid);
+      if (!await window.appAuthDeleteUser(uid)) break; // 본인 확인을 취소하면 나머지도 멈춘다
       successCount += 1;
     } catch (error) {
       toast(error?.message || '일부 계정 삭제에 실패했습니다.', 'error');

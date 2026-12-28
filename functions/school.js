@@ -10,6 +10,9 @@ const TRY_LIMIT = 10;
 const MFA_SESSION_MS = 30 * 60 * 1000;
 const MFA_SETUP_MS = 15 * 60 * 1000;
 const MFA_FREE_TRIES = 5; // 이만큼 틀리면 잠그고, 더 틀릴 때마다 잠그는 시간을 두 배로 늘린다
+const DELETE_REAUTH_MS = 5 * 60 * 1000; // 계정 삭제는 방금 비밀번호를 입력한 사람만 할 수 있다
+const TOMBSTONE_MS = 24 * 60 * 60 * 1000;
+const GONE = '탈퇴한 선생님';
 const RECOVER_WAIT_MS = 3 * 24 * 60 * 60 * 1000; // 지금 관리자가 알아차리고 거절할 시간
 const DEPT_KINDS = ['dept', 'grade', 'tf']; // 부서, 학년 교무실, 임시 모임
 const DEPT_LIMIT = 80;
@@ -52,7 +55,7 @@ async function lookupNeis(eduCode, schoolCode) {
   return { name: String(row.SCHUL_NM || ''), address: String(row.ORG_RDNMA || ''), phone: String(row.ORG_TELNO || '') };
 }
 
-function createSchoolApi({ db, FieldValue, Timestamp, lookupSchool = lookupNeis, now = Date.now }) {
+function createSchoolApi({ db, FieldValue, Timestamp, deleteAuthUser, lookupSchool = lookupNeis, now = Date.now }) {
   const stamp = () => FieldValue.serverTimestamp();
   const membershipRef = uid => db.collection('memberships').doc(uid);
   const applicationRef = uid => db.collection('schoolApplications').doc(uid);
@@ -168,7 +171,92 @@ function createSchoolApi({ db, FieldValue, Timestamp, lookupSchool = lookupNeis,
     audit(tx, schoolId, 'recover-request', { uid: me.uid, name });
   }
 
+  // ── 계정 완전 삭제 ──
+  // 여러 문서를 나누어 지우므로, 중간에 끊겨도 다시 부르면 남은 것부터 이어서 지운다.
+  async function writeAll(docs, apply) {
+    for (let i = 0; i < docs.length; i += 400) {
+      const batch = db.batch();
+      docs.slice(i, i + 400).forEach(doc => apply(batch, doc.ref));
+      await batch.commit();
+    }
+  }
+  const auditsOf = (field, uid) => db.collectionGroup('auditLogs').where(field, '==', uid);
+
+  async function eraseAccount(uid, check) {
+    const userRef = db.collection('users').doc(uid);
+    // 색인이 없어 이름을 찾지 못하는 상태라면, 아무것도 지우기 전에 여기서 멈춘다.
+    await Promise.all(['actorUid', 'targetUid'].map(field => auditsOf(field, uid).limit(1).get()));
+
+    const email = await db.runTransaction(async tx => {
+      await check(tx);
+      const [user, membership] = (await Promise.all([tx.get(userRef), tx.get(membershipRef(uid))])).map(d => d.data());
+      if (!user) fail('not-found', '이미 삭제된 계정입니다.', 404);
+      if (user.role === 'admin') denied('쌤포트 운영자 계정은 삭제할 수 없습니다. 먼저 운영자 권한을 해제해 주세요.');
+      const schoolId = membership && membership.schoolId;
+      let member = null, invite = null;
+      if (membership && membership.status === 'active') {
+        member = (await tx.get(memberRef(schoolId, uid))).data();
+        const active = (await tx.get(schoolRef(schoolId).collection('members').where('status', '==', 'active'))).docs.filter(d => d.id !== uid);
+        if (member && member.isManager && active.length && !active.some(d => d.data().isManager === true)) {
+          fail('last-manager', '학교의 마지막 관리자입니다. 다른 선생님을 먼저 관리자로 지정해 주세요.', 409);
+        }
+        if (!active.length) invite = (await tx.get(inviteRef(schoolId))).data(); // 혼자 있던 학교라면 초대 코드도 막는다
+      }
+      if (member && member.status === 'active') {
+        endMember(tx, schoolId, uid);
+        audit(tx, schoolId, 'member-leave', { uid, name: GONE }, { uid, name: GONE });
+      } else if (membership) {
+        closeRecovery(tx, schoolId, uid);
+        tx.delete(requestRef(schoolId, uid));
+        tx.delete(membershipRef(uid));
+      }
+      if (invite) { tx.delete(codeRef(invite.hash)); tx.delete(inviteRef(schoolId)); }
+      tx.delete(applicationRef(uid));
+      // 로그인 정보는 지운 뒤에도 최대 한 시간 유효하다. 그동안 열려 있던 앱이 자료를 되살리지 못하게 막는 표시다.
+      tx.set(db.collection('deletedAccounts').doc(uid), { at: Timestamp.fromMillis(now()) });
+      tx.update(userRef, { active: false, approved: false, deleted: true });
+      return String(user.email || '');
+    });
+
+    const [acted, targeted] = await Promise.all(['actorUid', 'targetUid'].map(async field => (await auditsOf(field, uid).get()).docs));
+    await writeAll(acted, (batch, ref) => batch.update(ref, { actorName: GONE }));
+    await writeAll(targeted, (batch, ref) => batch.update(ref, { targetName: GONE }));
+    // 예전에 나온 학교에도 이름이 남아 있다. 가입할 때마다 관리 기록이 남으므로 그 기록으로 학교를 찾는다.
+    for (const schoolId of new Set([...acted, ...targeted].map(d => d.ref.parent.parent.id))) {
+      const member = await memberRef(schoolId, uid).get();
+      if (member.exists) await member.ref.update({ name: GONE });
+      await privateRef(schoolId, uid).delete();
+    }
+
+    const book = db.collection('gradeBooks').doc('default');
+    const [feedback, links, old] = await Promise.all([
+      db.collection('feedback').where('userId', '==', uid).get(),
+      email ? book.collection('quickLinks').where('updatedBy', '==', email).get() : { docs: [] },
+      db.collection('deletedAccounts').where('at', '<', Timestamp.fromMillis(now() - TOMBSTONE_MS)).get()
+    ]);
+    await writeAll(feedback.docs, (batch, ref) => batch.delete(ref));
+    await writeAll(links.docs, (batch, ref) => batch.update(ref, { updatedBy: '' }));
+    await writeAll(old.docs, (batch, ref) => batch.delete(ref));
+    await Promise.all([book.collection('sessions').doc(uid), mfaRef(uid), db.collection('joinAttempts').doc(uid)].map(ref => ref.delete()));
+    for (const collection of await userRef.listCollections()) await db.recursiveDelete(collection);
+    await deleteAuthUser(uid);
+    await userRef.delete(); // 맨 마지막에 지워야, 중간에 실패해도 운영자 화면에서 다시 지울 수 있다
+    return {};
+  }
+
   const actions = {
+    async deleteAccount(me) {
+      return eraseAccount(me.uid, async () => {
+        if (now() - me.authTime * 1000 > DELETE_REAUTH_MS) fail('reauth-required', '본인 확인을 위해 비밀번호를 다시 입력해 주세요.', 403);
+      });
+    },
+
+    // 이용자가 연락처로 삭제를 요청했을 때 운영자가 대신 지운다.
+    async deleteUser(me, body) {
+      const uid = cleanId(body.uid, '사용자');
+      return eraseAccount(uid, tx => requireOperator(tx, me));
+    },
+
     async applySchool(me, body) {
       requireVerified(me);
       const eduCode = String(body.eduCode || ''), schoolCode = String(body.schoolCode || '');
@@ -556,7 +644,9 @@ function createSchoolApi({ db, FieldValue, Timestamp, lookupSchool = lookupNeis,
     const action = String((body && body.action) || '');
     if (!Object.prototype.hasOwnProperty.call(actions, action)) fail('invalid-argument', '알 수 없는 요청입니다.');
     const user = (await db.collection('users').doc(token.uid).get()).data();
-    if (!user || user.active !== true || user.deleted === true) denied('사용할 수 없는 계정입니다.');
+    // 지우다가 끊긴 계정은 본인이 이어서 지울 수 있다.
+    const finishing = action === 'deleteAccount' && user && user.deleted === true;
+    if (!finishing && (!user || user.active !== true || user.deleted === true)) denied('사용할 수 없는 계정입니다.');
     return actions[action]({
       uid: token.uid, email: String(token.email || ''), emailVerified: token.email_verified === true,
       authTime: Number(token.auth_time) || 0, role: user.role, mfaToken: String((body && body.mfaToken) || '')

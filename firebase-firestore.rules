@@ -9,6 +9,11 @@ service cloud.firestore {
       return signedIn() && request.auth.uid == userId;
     }
 
+    // 삭제한 계정의 로그인 정보가 만료되기 전에 자료를 다시 만드는 것을 막는다.
+    function notErased(userId) {
+      return !exists(/databases/$(database)/documents/deletedAccounts/$(userId));
+    }
+
     function myUserDoc() {
       return get(/databases/$(database)/documents/users/$(request.auth.uid));
     }
@@ -29,7 +34,7 @@ service cloud.firestore {
     }
 
     match /users/{userId} {
-      allow create: if isSelf(userId) &&
+      allow create: if isSelf(userId) && notErased(userId) &&
         request.resource.data.keys().hasOnly(['email', 'displayName', 'approved', 'active', 'gradeAccess', 'role', 'createdAt', 'lastLoginAt']) &&
         request.resource.data.role == 'user' &&
         request.resource.data.gradeAccess == false &&
@@ -46,15 +51,18 @@ service cloud.firestore {
     }
 
     match /users/{userId}/settings/{docId} {
-      allow read, write: if isSelf(userId) || isAdmin();
+      allow read: if isSelf(userId) || isAdmin();
+      allow write: if (isSelf(userId) && notErased(userId)) || isAdmin();
     }
 
     match /users/{userId}/shared/{docId} {
-      allow read, write: if isSelf(userId) || isAdmin();
+      allow read: if isSelf(userId) || isAdmin();
+      allow write: if (isSelf(userId) && notErased(userId)) || isAdmin();
     }
 
     match /users/{userId}/session/{docId} {
-      allow read, write: if isSelf(userId) || isAdmin();
+      allow read: if isSelf(userId) || isAdmin();
+      allow write: if (isSelf(userId) && notErased(userId)) || isAdmin();
     }
 
     match /app/{docId} {
@@ -85,6 +93,10 @@ service cloud.firestore {
         allow create, update: if false;
         allow delete: if isSelf(userId) || isAdmin();
       }
+    }
+
+    match /deletedAccounts/{userId} {
+      allow read, write: if false;
     }
 
     match /appSecrets/{docId} {
@@ -264,7 +276,7 @@ service cloud.firestore {
     }
 
     match /feedback/{docId} {
-      allow create: if signedIn() &&
+      allow create: if signedIn() && notErased(request.auth.uid) &&
         request.resource.data.userId == request.auth.uid &&
         request.resource.data.status == 'open';
       allow read, list: if isAdmin();

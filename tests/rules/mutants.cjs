@@ -31,6 +31,8 @@ const M = [
   ['계원이 공개로 변경', '(isMine() && request.resource.data.shared == resource.data.shared)', 'isMine()', '작성자 위조'],
   ['새 업무 담당자 확인 제거', 'stampedNew() && validAssignee() &&', 'stampedNew() &&', '작성자 위조'],
   ['담당자 변경 확인 제거', '(request.resource.data.assigneeUid == resource.data.assigneeUid || validAssignee())', 'true', '작성자 위조'],
+  ['삭제한 계정 되살리기 허용', 'return !exists(/databases/$(database)/documents/deletedAccounts/$(userId));', 'return true;', '삭제된 계정의'],
+  ['삭제 표시 직접 지우기 허용', 'match /deletedAccounts/{userId} {\n      allow read, write: if false;', 'match /deletedAccounts/{userId} {\n      allow read, write: if isSelf(userId);', '삭제된 계정의'],
   ['없는 업무에 확인 표시', 'existsAfter(/databases/$(database)/documents/schools/$(s)/departments/$(d)/items/$(itemId))', 'true', '확인 표시는'],
   ['확인 표시 작성자 위조', 'request.resource.data.authorUid == request.auth.uid &&\n            request', 'request', '확인 표시는'],
   ['남의 확인 표시 삭제', '(inDept(d) && resource.data.authorUid == request.auth.uid));', 'inDept(d));', '확인 표시는']

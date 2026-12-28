@@ -84,6 +84,19 @@ require('./school-harness.cjs')('school', async ({ enroll, phoneCode, person, ad
   await admin.firestore().doc(`schoolApplications/${kim.uid}`).update({ availableAt: new Date(clock.real() - 1000) });
   await operator.js(`await open_('school_admin');await press('[data-ok]')`);
   await kim.js(`await see('선생님 2명');await see('초대 코드');await see('운영자')`);
+  // 계정 삭제: 비밀번호가 틀리면 그대로이고, 마지막 관리자는 막고, 맞으면 서버에서 사라진다
+  const lost = await person('lost');
+  await admin.firestore().doc(`users/${lost.uid}`).update({ email: 'lost@example.test' });
+  await lost.js(`window.done=schoolNet.deleteAccount();await fill('#sn-delete-pw','wrong');await press('#sn-ask-ok');await see('비밀번호가 올바르지 않습니다')`);
+  await lost.shot('15-delete-account');
+  assert((await admin.firestore().doc(`users/${lost.uid}`).get()).data().active);
+  await lost.js(`await fill('#sn-delete-pw','test-only-lost');await press('#sn-ask-ok');if(await done!==true)throw Error('삭제 결과가 다름')`);
+  assert.equal((await admin.firestore().doc(`users/${lost.uid}`).get()).exists, false);
+  await assert.rejects(admin.auth().getUser(lost.uid), { code: 'auth/user-not-found' });
+  await lost.js(`await firebase.auth().signOut();const e=await firebase.auth().signInWithEmailAndPassword('lost@example.test','test-only-lost').catch(e=>e);if(!e.code)throw Error('삭제한 계정으로 로그인됨')`);
+  const victim = await person('victim');
+  await operator.js(`if(!(await schoolNet.call('deleteUser',{uid:'${victim.uid}'})))throw Error('운영자 삭제 실패')`);
+  await assert.rejects(admin.auth().getUser(victim.uid), { code: 'auth/user-not-found' });
   // 학교 정지와 계정 전환
   await operator.js(`await open_('school_admin');await press('[data-school="M10_0000001"]');await see('멈춤')`);
   await boss.js(`await see('지금은 학교 자료를 볼 수 없습니다')`);

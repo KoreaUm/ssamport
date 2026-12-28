@@ -136,6 +136,7 @@ async function render(container) {
           <div class="settings-actions">
             ${authState?.guest ? '' : '<button class="btn btn-secondary btn-sm" id="cloud-pull-btn">설정/시간표 불러오기</button><button class="btn btn-secondary btn-sm" id="cloud-push-btn">설정/시간표 동기화</button>'}
             ${authState?.isAdmin ? '<button class="btn btn-secondary btn-sm" id="open-user-management-btn">회원 관리</button><button class="btn btn-secondary btn-sm" id="open-feedback-admin-btn">피드백 관리</button>' : ''}
+            ${authState?.guest || authState?.isAdmin || !authState?.email ? '' : '<button class="btn btn-danger btn-sm" id="account-delete-btn">계정 삭제</button>'}
             <button class="btn btn-primary btn-sm" id="auth-logout-btn">${authState?.guest ? '로그인하기' : '로그아웃'}</button>
           </div>
         </section>
@@ -729,6 +730,10 @@ async function init() {
   document.getElementById('auth-logout-btn')?.addEventListener('click', async () => {
     if (!window.appAuthLogout) return;
     await window.appAuthLogout();
+  });
+
+  document.getElementById('account-delete-btn')?.addEventListener('click', async () => {
+    try { await window.appAuthDeleteMyAccount(); } catch (error) { toast(error.message || '계정을 삭제하지 못했습니다.', 'error', 6000); }
   });
 
   document.getElementById('open-user-management-btn')?.addEventListener('click', () => {

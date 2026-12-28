@@ -128,6 +128,23 @@
     throw new Error('본인 확인을 마치지 못했습니다. 잠시 후 다시 시도해 주세요.');
   }
 
+  // 계정 삭제: 늘 비밀번호를 다시 확인한다. 지웠으면 true, 취소하면 false.
+  const deleteAccount = () => ask('계정 삭제', `<div class="mb-3"><b>${esc(auth().currentUser.email)}</b> 계정과 서버에 저장된 이름, 이메일, 설정, 시간표, 보낸 의견을 지웁니다. <b>되돌릴 수 없습니다.</b></div>
+      <div class="settings-note mb-3">학교에 가입했다면 학교에서도 나갑니다. 부서실에 쓴 글과 일정은 부서 업무 기록이라 남고, 작성자 이름은 ‘나간 선생님’으로 보입니다.</div>
+      <div class="settings-note mb-3"><b>이 PC의 학생 자료는 지워지지 않지만, 삭제하면 앱에서 다시 열 수 없습니다.</b> 계속 쓸 자료라면 먼저 [설정 → 앱과 백업]에서 백업을 저장하세요.</div>
+      <div class="form-row"><label for="sn-delete-pw">쌤포트 비밀번호</label><input class="input" id="sn-delete-pw" type="password" autocomplete="current-password"></div>`, '계정 삭제', async () => {
+    const user = auth().currentUser;
+    try {
+      await user.reauthenticateWithCredential(window.firebase.auth.EmailAuthProvider.credential(user.email, document.getElementById('sn-delete-pw').value));
+      await user.getIdToken(true);
+    } catch (error) {
+      throw new Error(error.code === 'auth/too-many-requests' ? '시도가 많습니다. 잠시 후 다시 해 주세요.'
+        : error.code === 'auth/network-request-failed' ? '인터넷 연결을 확인해 주세요.' : '비밀번호가 올바르지 않습니다.');
+    }
+    await post('deleteAccount');
+    return true;
+  });
+
   const list = snap => snap.docs.map(d => ({ id: d.id, ...d.data() }));
   const dept = (s, d) => db().doc(`schools/${s}/departments/${d}`);
   const stamp = () => window.firebase.firestore.FieldValue.serverTimestamp();
@@ -141,6 +158,7 @@
   window.schoolNet = {
     enabled: ENABLED,
     call,
+    deleteAccount,
     setupMfa,
     user: () => auth().currentUser,
     async sendVerification() {

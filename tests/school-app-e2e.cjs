@@ -22,8 +22,20 @@ setTimeout(() => quit(new Error('시간 초과')), 80000);
 // 쓰는 사람의 화면을 가리지 않도록 창과 대화상자를 띄우지 않는다.
 BrowserWindow.prototype.show = BrowserWindow.prototype.focus = function () {};
 dialog.showMessageBox = async () => ({ response: 0 });
+process.env.GCLOUD_PROJECT = 'demo-ssamport';
+const { schoolApi } = require('../functions/index.js'); // 여기서 admin도 준비된다
+const { codeAt, STEP_MS } = require('../functions/mfa.js');
 const admin = require('../functions/node_modules/firebase-admin');
-admin.initializeApp({ projectId: 'demo-ssamport' });
+const server = require('node:http').createServer((req, res) => {
+  let raw = '';
+  req.on('data', d => { raw += d; });
+  req.on('end', () => {
+    req.body = raw ? JSON.parse(raw) : {}; req.get = name => req.headers[String(name).toLowerCase()];
+    res.set = (k, v) => res.setHeader(k, v); res.status = code => { res.statusCode = code; return res; };
+    res.json = body => { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(body)); };
+    schoolApi(req, res);
+  });
+});
 const source = fs.readFileSync(path.join(root, 'src/school_network.js'), 'utf8');
 assert.match(source, /const ENABLED = (true|false);/);
 fs.writeFileSync(path.join(temp, 'school_network.js'), source.replace(/const ENABLED = \w+;/, 'const ENABLED = true;'));
@@ -61,6 +73,28 @@ require('../main.js');
   await js(`await navigateTo('dashboard');await navigateTo('dept_room');await until(()=>document.body.innerText.includes('교내 연수 준비'),'다시 열기')`);
   win.webContents.invalidate();
   await shot('12-app-room.png');
+
+  // 설정에서 내 계정을 지우면 로그인 화면으로 돌아가고 서버에 남지 않는다
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  const at = `window.__schoolApiUrl='http://127.0.0.1:${server.address().port}/';window.confirm=()=>true;`;
+  await js(`${at}await navigateTo('settings');(await until(()=>document.getElementById('account-delete-btn'),'계정 삭제 단추')).click();await until(()=>document.getElementById('sn-delete-pw'),'확인 창')`);
+  await shot('16-app-delete.png');
+  await js(`document.getElementById('sn-delete-pw').value='test-only-app';document.getElementById('sn-ask-ok').click();await until(()=>document.getElementById('auth-overlay')&&document.body.innerText.includes('계정을 삭제했습니다'),'로그인 화면')`);
+  await shot('17-app-deleted.png');
+  await new Promise(r => setTimeout(r, 1500)); // 늦게 저장되는 것이 있어도 되살아나지 않아야 한다
+  assert.equal((await db.doc(`users/${uid}`).get()).exists, false);
+  assert.equal((await db.doc(`users/${uid}`).listCollections()).length, 0);
+  await assert.rejects(admin.auth().getUser(uid), { code: 'auth/user-not-found' });
+
+  // 운영자가 회원 관리에서 대신 지운다. 자기 계정에는 삭제 단추가 없다
+  const make = async (name, role) => { const u = await admin.auth().createUser({ email: `${name}@example.test`, password: `test-only-${name}`, emailVerified: true });
+    await db.doc(`users/${u.uid}`).set({ email: `${name}@example.test`, displayName: name, role, active: true, approved: true, gradeAccess: false }); return u.uid; };
+  const op = await make('appop', 'admin'), victim = await make('appvictim', 'user');
+  await js(`(document.querySelector('[data-auth-mode="login"]')||{click(){}}).click();document.getElementById('auth-email').value='appop@example.test';document.getElementById('auth-password').value='test-only-appop';document.getElementById('auth-submit-btn').click();await until(()=>!document.getElementById('auth-overlay')&&appAuthGetState().isAdmin,'운영자 로그인')`);
+  await js(`await navigateTo('settings');await until(()=>document.getElementById('auth-logout-btn'),'설정');if(document.getElementById('account-delete-btn'))throw Error('운영자에게 본인 삭제 단추가 보임');await navigateTo('user_management');(await until(()=>document.querySelector('.user-delete-btn[data-uid="${victim}"]'),'삭제 단추')).click();if(document.querySelector('.user-delete-btn[data-uid="${op}"]'))throw Error('본인 삭제 단추')`);
+  const secret = await js(`return (await until(()=>document.getElementById('sn-secret'),'2단계 인증 설정')).textContent.replace(/\\s/g,'')`);
+  await js(`document.getElementById('sn-code').value='${codeAt(secret, Math.floor(Date.now() / STEP_MS))}';document.getElementById('sn-ask-ok').click();await until(()=>document.querySelectorAll('#sn-recovery b').length===8,'복구 코드');document.getElementById('sn-ask-ok').click();await until(()=>!document.querySelector('.user-delete-btn[data-uid="${victim}"]')&&document.querySelector('#page-content').innerText.includes('appop'),'목록에서 사라짐')`);
+  assert.equal((await db.doc(`users/${victim}`).get()).exists, false);
   console.log('school app e2e passed');
   quit();
 })().catch(quit);

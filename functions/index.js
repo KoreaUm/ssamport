@@ -252,7 +252,8 @@ exports.setGradesPasswordHttp = functions.https.onRequest(async (req, res) => {
 
 const { createSchoolApi, syncItem, SchoolError } = require('./school');
 const handleSchool = createSchoolApi({
-  db, FieldValue: admin.firestore.FieldValue, Timestamp: admin.firestore.Timestamp
+  db, FieldValue: admin.firestore.FieldValue, Timestamp: admin.firestore.Timestamp,
+  deleteAuthUser: uid => admin.auth().deleteUser(uid).catch(error => { if (error.code !== 'auth/user-not-found') throw error; })
 });
 
 // 학교 네트워크: 데이터베이스와 같은 서울 리전에 둔다.

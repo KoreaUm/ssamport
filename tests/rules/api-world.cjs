@@ -18,9 +18,10 @@ async function createApiWorld(name) {
   const w = { db, env, clock: 0, handle: null };
   w.reset = async () => {
     await env.clearFirestore();
-    w.tokens = {}; w.secrets = {}; w.recovery = {};
+    w.tokens = {}; w.secrets = {}; w.recovery = {}; w.erased = []; w.failDelete = false;
     w.clock = Date.now();
     w.handle = createSchoolApi({ db, FieldValue: admin.firestore.FieldValue, Timestamp: admin.firestore.Timestamp, now: () => w.clock,
+      deleteAuthUser: async uid => { if (w.failDelete) throw new Error('끊김'); w.erased.push(uid); },
       lookupSchool: async (e, s) => ({ '0000001': { name: '한국고등학교', address: '주소', phone: '043-000-0000' }, '0000002': { name: '한국중학교', address: '', phone: '' } })[s] || null });
     for (const uid of ['boss', 'kim', 'lee', 'park', 'mid', 'operator', 'blocked']) {
       await db.doc(`users/${uid}`).set({ role: uid === 'operator' ? 'admin' : 'user', active: uid !== 'blocked' });
