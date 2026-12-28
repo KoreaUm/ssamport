@@ -2,6 +2,7 @@
 <html lang="ko">
 <head>
 <script src="api.js"></script>
+<script src="neis_timetable.js"></script>
 <meta charset="UTF-8">
 <title>쌤포트 위젯</title>
 <style>
@@ -414,7 +415,9 @@
       return;
     }
     try {
-      const cells = (await window.api.getTimetable()) || [];
+      // 위젯은 로그인 정보가 없어, 메인 창이 받아 둔 나이스 시간표를 읽기만 한다.
+      const week = await window.neisTimetable.teacherWeek(0, { cacheOnly: true });
+      const cells = week ? week.cells : (await window.api.getTimetable()) || [];
       const today = cells
         .filter(c => c.day_of_week === dayIndex && c.subject)
         .sort((a, b) => a.period - b.period);

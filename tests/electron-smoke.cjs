@@ -32,12 +32,37 @@ app.whenReady().then(async()=>{
  assert.equal(await win.webContents.executeJavaScript('Object.isFrozen(window.nativeApi) && !Object.isFrozen(window.api)'),true);
  await win.webContents.executeJavaScript(`window.__pages={};window.registerPage=(key,mod)=>window.__pages[key]=mod;window.toast=()=>{};window.today=()=> '2026-10-04';window.showModal=html=>document.getElementById('modal').innerHTML=html;window.closeModal=()=>document.getElementById('modal').innerHTML='';void 0;`);
  await win.webContents.executeJavaScript(fs.readFileSync(path.join(root,'src/school_profile.js'),'utf8')+';void 0');
+ await win.webContents.executeJavaScript(fs.readFileSync(path.join(root,'src/neis_timetable.js'),'utf8')+';void 0');
  for(const name of ['students','daily_memo','timetable','onboarding','assessments'])await win.webContents.executeJavaScript(fs.readFileSync(path.join(root,'src/pages',name+'.js'),'utf8')+';void 0');
  await win.webContents.executeJavaScript(`(async()=>{await __pages.students.render(document.getElementById('page-content'));await __pages.students.init();await __stEdit(1);if(document.getElementById('s-phone').value!=='010-1234-5678')throw Error('contact field not populated');document.getElementById('s-name').value='수정한 이름';await document.getElementById('s-save').onclick();})()`);
  assert.equal(students[0].phone,'010-1234-5678');assert.equal(students[0].name,'수정한 이름');
  await win.webContents.executeJavaScript(`(async()=>{await __pages.daily_memo.render(document.getElementById('page-content'));await __pages.daily_memo.init();const input=document.getElementById('mt');input.value='실제 DOM 메모';input.dispatchEvent(new Event('input'));await __pages.daily_memo.beforeLeave();})()`);
  assert.equal(memos.get('2026-10-04'),'실제 DOM 메모');
  await win.webContents.executeJavaScript(`(async()=>{await __pages.timetable.render(document.getElementById('page-content'));await __pages.timetable.init();const input=document.getElementById('ts-0-1');input.value='수학';input.dispatchEvent(new Event('input',{bubbles:true}));document.getElementById('page-content').innerHTML='다른 화면';await __pages.timetable.beforeLeave();})()`);
+ assert.equal(timetable[0].subject,'수학');
+ Object.assign(settings,{edu_office_code:'B10',school_code:'7000000'});
+ await win.webContents.executeJavaScript(`(async()=>{
+ window.__realFetch=window.fetch;window.__neisTimetableUrl='https://neis.invalid/';window.firebase={auth:()=>({currentUser:{getIdToken:async()=>'t'}})};
+ window.fetch=async(_,options)=>{const {from}=JSON.parse(options.body);return {ok:true,json:async()=>({ok:true,entries:[{date:from,classNum:'3',period:2,subject:'과학'},{date:from,classNum:'4',period:3,subject:'과학'}]})};};
+ const until=async(test,what)=>{for(let i=0;i<100;i++){if(test())return;await new Promise(r=>setTimeout(r,20));}throw Error('timeout: '+what);};
+ const $=id=>document.getElementById(id);
+ await __pages.timetable.render($('page-content'));await __pages.timetable.init();
+ if($('tt-manual').hidden)throw Error('manual grid must stay by default');
+ $('tt-neis-on').checked=true;await $('tt-neis-on').onchange({target:$('tt-neis-on')});
+ if(!$('tt-manual').hidden)throw Error('manual grid must hide');
+ await $('tt-neis-grade').onchange({target:{value:'2'}});
+ $('tt-neis-subject').onchange({target:{value:'과학'}});await until(()=>document.querySelector('[data-class="3"]'),'classes');
+ const box=document.querySelector('[data-class="3"]');box.checked=true;await box.onchange();
+ if(!document.querySelector('[data-slot="0_2"]').textContent.includes('203 과학'))throw Error('lesson missing');
+ if(document.querySelector('[data-slot="0_3"]').textContent.trim())throw Error('other class leaked');
+ document.querySelector('[data-slot="0_3"]').click();$('tt-cell-text').value='<b>보강</b>';$('tt-cell-save').click();
+ await until(()=>document.querySelector('[data-slot="0_3"]').textContent.includes('<b>보강</b>'),'edit');
+ $('tt-neis-next').click();await until(()=>$('tt-neis').textContent.includes('다음주'),'next week');
+ if(document.querySelector('[data-slot="0_3"]').textContent.trim())throw Error('one-day edit repeated');
+ $('tt-neis-on').checked=false;await $('tt-neis-on').onchange({target:$('tt-neis-on')});
+ if($('tt-manual').hidden||$('ts-0-1').value!=='수학')throw Error('manual timetable lost');
+ window.fetch=window.__realFetch;delete window.firebase;
+ })()`);
  assert.equal(timetable[0].subject,'수학');
  await win.webContents.executeJavaScript(`(async()=>{
  window.navigateTo=async()=>{};

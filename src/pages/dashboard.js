@@ -3,6 +3,8 @@
 // ── 상태
 let calYear, calMonth, calEvents={}, clockTimer;
 let neisWeekOffset = 0;
+let ttWeekOffset = 0;
+let timetablesDrawn = { at: 0, day: '' };
 let editMode = false;
 const LAYOUT_KEY = 'dashboard_layout_v4';
 const GRID_SIZE = 8;
@@ -172,9 +174,15 @@ async function render(c){
           <input type="checkbox" id="tt-number-color-toggle">
           <span class="toggle-track"></span>
         </label>
+        <span id="tt-week-nav" class="dash-row dash-gap-3" hidden>
+          <button class="cal-nav-btn" id="tt-prev" aria-label="이전 주">‹</button>
+          <span id="tt-week-lbl" style="font-size:12px;color:var(--text3);white-space:nowrap"></span>
+          <button class="cal-nav-btn" id="tt-next" aria-label="다음 주">›</button>
+        </span>
         <button class="btn-icon-flat" onclick="navigateTo('timetable')" title="시간표 편집">편집</button>
       </div>
     </div>
+    <div id="tt-note" class="text-muted" style="padding:0 12px 4px;font-size:12.5px" hidden></div>
     <div id="tt-grid-wrap" style="padding:2px 8px 8px"></div>
   </div>
 
@@ -284,6 +292,8 @@ async function init(){
   document.getElementById('neis-class-sel').onchange = renderSchoolTT;
   document.getElementById('neis-prev').onclick = () => { neisWeekOffset--; renderSchoolTT(); };
   document.getElementById('neis-next').onclick = () => { neisWeekOffset++; renderSchoolTT(); };
+  document.getElementById('tt-prev').onclick = () => { ttWeekOffset--; refreshTimetable(); };
+  document.getElementById('tt-next').onclick = () => { ttWeekOffset++; refreshTimetable(); };
   document.getElementById('school-tt-settings-btn').onclick = () => {
     window.__settingsScrollTarget = 'settings-timetable';
     navigateTo('settings');
@@ -298,18 +308,12 @@ async function init(){
   if(schoolTitle) schoolTitle.textContent='학급 시간표';
   const gradeSel=document.getElementById('neis-grade-sel');
   const classSel=document.getElementById('neis-class-sel');
-  const prevBtn=document.getElementById('neis-prev');
-  const nextBtn=document.getElementById('neis-next');
   if(gradeSel) gradeSel.style.display='none';
   if(classSel) classSel.style.display='none';
-  if(prevBtn) prevBtn.style.display='none';
-  if(nextBtn) nextBtn.style.display='none';
-  const weekLbl=document.getElementById('neis-week-lbl');
-  if(weekLbl){
-    weekLbl.style.minWidth='auto';
-    weekLbl.textContent='NEIS 엑셀';
-  }
 
+  neisWeekOffset = 0;
+  ttWeekOffset = 0;
+  timetablesDrawn = { at: Date.now(), day: new Date().toDateString() };
   updateClock();
   if(clockTimer) clearInterval(clockTimer);
   clockTimer = setInterval(updateClock, 1000);
@@ -578,6 +582,15 @@ function updateClock(){
   const days=['일','월','화','수','목','금','토'];
   const dl=document.getElementById('clock-date');
   if(dl) dl.textContent=`${n.getFullYear()}년 ${n.getMonth()+1}월 ${n.getDate()}일 ${days[n.getDay()]}요일`;
+  // 앱을 며칠씩 켜 두어도 날짜가 바뀌거나 1시간이 지나면 시간표를 다시 확인한다.
+  if(timetablesDrawn.day!==n.toDateString()||n.getTime()-timetablesDrawn.at>60*60*1000){
+    if(timetablesDrawn.day!==n.toDateString()){ neisWeekOffset=0; ttWeekOffset=0; }
+    timetablesDrawn={ at:n.getTime(), day:n.toDateString() };
+    if(document.getElementById('neis-tt-wrap')){
+      refreshTimetable().catch(()=>{});
+      renderSchoolTT().catch(()=>{});
+    }else window.neisTimetable.teacherWeek(0).catch(()=>{}); // 다른 화면에 있어도 위젯이 읽을 내용은 받아 둔다
+  }
 }
 
 async function loadWeather(){
@@ -1200,20 +1213,29 @@ async function openTeacherNumberColorPrompt(number, currentColor){
   },0);
 }
 
+let ttDrawTurn=0;
 async function refreshTimetable(){
   const wrap=document.getElementById('tt-grid-wrap');
   if(!wrap)return;
+  const turn=++ttDrawTurn;
+  const week=await window.neisTimetable.teacherWeek(ttWeekOffset);
+  if(turn!==ttDrawTurn)return; // 주를 빠르게 넘기면 마지막으로 고른 주만 그린다
+  document.getElementById('tt-week-nav').hidden=!week;
+  document.getElementById('tt-week-lbl').textContent=window.neisTimetable.weekLabel(ttWeekOffset);
+  const note=document.getElementById('tt-note');
+  note.textContent=!week?'':!week.config.lessons.length&&!week.cells.length?'‘편집’에서 담당 수업을 골라 주세요.':week.warning;
+  note.hidden=!note.textContent;
   const now=new Date(),dow=now.getDay();
   const DAYS=['월','화','수','목','금'];
-  const todayIdx=dow>=1&&dow<=5?dow-1:-1;
-  const tt=await api.getTimetable();
+  const todayIdx=dow>=1&&dow<=5&&(!week||ttWeekOffset===0)?dow-1:-1;
+  const tt=week?week.cells:await api.getTimetable();
   const numberSettings=await loadTeacherTimetableNumberColorSettings();
   const toggle=document.getElementById('tt-number-color-toggle');
   if(toggle) toggle.checked = !!numberSettings.enabled;
   const map={};
   for(const e of tt) map[`${e.day_of_week}_${e.period}`]=e;
   let html='<div class="tt-grid"><div></div>';
-  for(let d=0;d<5;d++) html+=`<div class="tt-head${d===todayIdx?' today':''}">${DAYS[d]}</div>`;
+  for(let d=0;d<5;d++) html+=`<div class="tt-head${d===todayIdx?' today':''}">${DAYS[d]}${week?` <small style="margin-left:3px">${Number(week.dates[d].slice(6))}</small>`:''}</div>`;
   const periodCount = await schoolProfile.periods(tt);
   for(let p=1;p<=periodCount;p++){
     html+=`<div class="tt-period">${p}</div>`;
@@ -1983,18 +2005,35 @@ window.__showShortcutModal=async(index)=>{
 
 buildNeisSelects=function(){};
 
+let schoolTTDrawTurn=0;
 renderSchoolTT=async function(){
   const wrap=document.getElementById('neis-tt-wrap');
   const weekLbl=document.getElementById('neis-week-lbl');
   if(!wrap)return;
-  if(weekLbl) weekLbl.textContent='NEIS 엑셀';
-  let items=[];
+  const turn=++schoolTTDrawTurn;
+  const settings=await api.getAllSettings();
+  const auto=window.neisTimetable.sourceOf(settings)==='neis_auto';
+  if(weekLbl) weekLbl.textContent=auto?window.neisTimetable.weekLabel(neisWeekOffset):settings.class_timetable_source==='comcigan'?'컴시간':'NEIS 엑셀';
+  ['neis-prev','neis-next'].forEach(id=>{ const button=document.getElementById(id); if(button) button.style.display=auto?'':'none'; });
+  let items=[], dates=null, warning='';
   let subjectColorOverrides={};
   try{
     const raw=await api.getSetting('class_timetable_json','[]');
     const parsed=JSON.parse(raw||'[]');
-    if(Array.isArray(parsed)) items=parsed;
+    if(Array.isArray(parsed)&&!auto) items=parsed;
   }catch(e){}
+  if(auto){
+    try{
+      const week=await window.neisTimetable.classWeek(neisWeekOffset);
+      items=week.cells; dates=week.dates; warning=week.warning;
+      if(!items.length) warning=warning||'나이스에 이 주의 시간표가 없습니다.';
+    }catch(error){ warning=error.message; }
+    if(turn!==schoolTTDrawTurn) return;
+    if(!items.length){
+      wrap.innerHTML=`<div class="sb-empty" style="padding:18px 12px">${escapeHtml(warning)}</div>`;
+      return;
+    }
+  }
   try{
     const rawColors=await api.getSetting('class_timetable_subject_colors','{}');
     const parsedColors=JSON.parse(rawColors||'{}');
@@ -2042,7 +2081,9 @@ renderSchoolTT=async function(){
   });
   let html='<table class="neis-tt-table"><thead><tr><th></th>';
   for(let dayIndex=0;dayIndex<5;dayIndex++){
-    html+=`<th>${days[dayIndex]}</th>`;
+    const date=dates?dates[dayIndex]:'';
+    const isToday=date&&neisWeekOffset===0&&new Date().getDay()===dayIndex+1;
+    html+=`<th${isToday?' class="neis-today-col"':''}>${days[dayIndex]}${date?`<br><span style="font-size:11px;font-weight:400">${Number(date.slice(4,6))}/${Number(date.slice(6))}</span>`:''}</th>`;
   }
   html+='</tr></thead><tbody>';
   for(let period=1;period<=maxPeriod;period++){
@@ -2063,6 +2104,7 @@ renderSchoolTT=async function(){
     html+='</tr>';
   }
   html+='</tbody></table>';
+  if(warning) html=`<div class="text-muted" style="padding:0 4px 6px;font-size:12.5px">${escapeHtml(warning)} 마지막으로 받은 시간표입니다.</div>`+html;
   wrap.innerHTML=html;
   const cells=Array.from(wrap.querySelectorAll('.neis-cell[data-subject]')).filter((cell)=>cell.dataset.subject);
   cells.forEach((cell)=>{

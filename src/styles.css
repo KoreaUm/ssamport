@@ -3121,6 +3121,13 @@ textarea.textarea-lg { height: 120px; }
 .tt-th-period { width: 64px; }
 .tt-th-day { min-width: 160px; }
 .tt-period-cell { text-align: center; white-space: nowrap; font-weight: 600; color: var(--text2); }
+.tt-neis-cell {
+  width: 100%; min-height: 40px; padding: 6px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--bg); color: var(--text2); font: inherit; font-size: 13px; cursor: pointer; overflow-wrap: anywhere;
+}
+.tt-neis-cell.filled { background: var(--accent-l); color: var(--accent-d); font-weight: 600; }
+.tt-neis-cell:hover { border-color: var(--accent); }
+#tt-manual[hidden], #tt-manual-actions[hidden], #tt-week-nav[hidden] { display: none; }
 input.tt-cell-input { height: 32px; font-size: 13px; margin-bottom: 4px; }
 .tt-my-class-label { font-size: 12.5px; color: var(--primary); font-weight: 600; }
 .tt-drop {

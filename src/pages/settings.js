@@ -72,7 +72,7 @@ async function render(container) {
   const aiEngine = savedEngine === 'cloud' ? provider : (savedEngine === 'rule' ? 'local_lite' : savedEngine);
   const classTimetableCount = parseClassTimetableCount(settings.class_timetable_json);
   const classTimetableFileName = settings.class_timetable_file_name || '';
-  const timetableSource = settings.timetable_source === 'comcigan' ? 'comcigan' : 'neis_excel';
+  const timetableSource = window.neisTimetable.sourceOf(settings);
   const classTimetableSource = settings.class_timetable_source || '';
   const classSubjects = parseClassTimetableSubjects(settings.class_timetable_json);
   const versionLabel = buildVersionLabel(appMeta);
@@ -206,18 +206,27 @@ async function render(container) {
           <div class="settings-head">
             <div>
               <div class="settings-title">\uD559\uAE09 \uC2DC\uAC04\uD45C \uAC00\uC838\uC624\uAE30</div>
-              <div class="settings-note">\uD559\uAD50\uAC00 NEIS \uC5D1\uC140 \uC5C5\uB85C\uB4DC\uC640 \uCEF4\uC2DC\uAC04\uC54C\uB9AC\uBBF8 \uC911 \uC5B4\uB5A4 \uBC29\uC2DD\uC744 \uC4F0\uB294\uC9C0 \uC120\uD0DD\uD558\uC138\uC694. \uB300\uC2DC\uBCF4\uB4DC \uD559\uAE09 \uC2DC\uAC04\uD45C\uC5D0 \uBC14\uB85C \uBC18\uC601\uB429\uB2C8\uB2E4.</div>
+              <div class="settings-note">학급 시간표를 어떤 방식으로 가져올지 선택하세요. \uB300\uC2DC\uBCF4\uB4DC \uD559\uAE09 \uC2DC\uAC04\uD45C\uC5D0 \uBC14\uB85C \uBC18\uC601\uB429\uB2C8\uB2E4.</div>
             </div>
           </div>
           <div class="form-row">
             <label>\uAC00\uC838\uC624\uAE30 \uBC29\uC2DD</label>
             <select class="input" id="timetable-source-sel" style="max-width:240px">
+              <option value="neis_auto" ${timetableSource === 'neis_auto' ? 'selected' : ''}>나이스 자동 연동</option>
               <option value="neis_excel" ${timetableSource === 'neis_excel' ? 'selected' : ''}>NEIS \uC5D1\uC140 \uC5C5\uB85C\uB4DC</option>
               <option value="comcigan" ${timetableSource === 'comcigan' ? 'selected' : ''}>\uCEF4\uC2DC\uAC04\uC54C\uB9AC\uBBF8 \uC790\uB3D9 \uC5F0\uB3D9</option>
             </select>
           </div>
 
-          <div id="timetable-neis-excel-block" style="display:${timetableSource === 'comcigan' ? 'none' : 'block'}">
+          <div id="timetable-neis-auto-block" style="display:${timetableSource === 'neis_auto' ? 'block' : 'none'}">
+            <div class="settings-note">‘학교와 학급’에 저장한 학교와 담임 학년·반으로 이번 주 시간표를 자동으로 불러옵니다. 따로 올릴 파일이 없습니다. 내 수업 시간표는 ‘시간표 관리’에서 켤 수 있습니다.</div>
+            <div class="settings-note" id="neis-auto-status" role="status" style="margin-top:8px"></div>
+            <div class="settings-actions">
+              <button class="btn btn-secondary btn-sm" id="neis-auto-fetch">지금 불러오기</button>
+            </div>
+          </div>
+
+          <div id="timetable-neis-excel-block" style="display:${timetableSource === 'neis_excel' ? 'block' : 'none'}">
             <input type="file" id="class-timetable-file" accept=".xlsx,.xls" style="display:none">
             <div class="form-row">
               <label>\uD604\uC7AC \uC0C1\uD0DC</label>
@@ -756,11 +765,15 @@ async function init() {
   });
 
   document.getElementById('timetable-source-sel').onchange = async (event) => {
-    const source = event.target.value === 'comcigan' ? 'comcigan' : 'neis_excel';
+    const source = event.target.value;
     await api.setSetting('timetable_source', source);
-    document.getElementById('timetable-neis-excel-block').style.display = source === 'comcigan' ? 'none' : 'block';
+    document.getElementById('timetable-neis-auto-block').style.display = source === 'neis_auto' ? 'block' : 'none';
+    document.getElementById('timetable-neis-excel-block').style.display = source === 'neis_excel' ? 'block' : 'none';
     document.getElementById('timetable-comcigan-block').style.display = source === 'comcigan' ? 'block' : 'none';
+    if (source === 'neis_auto') loadNeisAutoTimetable();
   };
+  document.getElementById('neis-auto-fetch').onclick = () => loadNeisAutoTimetable({ force: true });
+  if (document.getElementById('timetable-source-sel').value === 'neis_auto') loadNeisAutoTimetable();
 
   document.getElementById('comcigan-search-btn').onclick = async () => {
     const keyword = document.getElementById('comcigan-keyword').value.trim();
@@ -878,7 +891,10 @@ async function init() {
   });
 
   document.getElementById('subject-color-save')?.addEventListener('click', async () => {
-    await api.setSetting('class_timetable_subject_colors', JSON.stringify(subjectColorState));
+    // 다른 주에만 나오는 과목에 정해 둔 색은 목록에 없어도 남긴다.
+    let saved = {};
+    try { saved = JSON.parse(await api.getSetting('class_timetable_subject_colors', '{}')) || {}; } catch (_) {}
+    await api.setSetting('class_timetable_subject_colors', JSON.stringify({ ...saved, ...subjectColorState }));
     if (window.__pages?.dashboard?.refresh) await window.__pages.dashboard.refresh();
     toast('학급 시간표 색상을 저장했습니다.', 'success');
   });
@@ -1468,8 +1484,31 @@ async function fetchComciganTimetable({ announceMissing = false } = {}) {
   }
 }
 
+// 불러온 결과를 알려 주고, 불러온 과목도 색상 설정에 나오게 한다.
+async function loadNeisAutoTimetable(options) {
+  const status = document.getElementById('neis-auto-status'), button = document.getElementById('neis-auto-fetch');
+  if (!status || !button) return;
+  button.disabled = true;
+  status.textContent = '나이스에서 불러오는 중입니다...';
+  try {
+    const week = await window.neisTimetable.classWeek(0, options);
+    status.textContent = week.warning || (week.cells.length ? `이번 주 수업 ${week.cells.length}칸을 불러왔습니다.` : '나이스에 이번 주 시간표가 없습니다.');
+    const settings = await api.getAllSettings();
+    const fresh = week.cells.map((cell) => cell.subject).filter((subject) => !(subject in subjectColorState));
+    if (fresh.length) {
+      subjectColorState = { ...parseSubjectColors(settings.class_timetable_subject_colors, [...new Set(fresh)]), ...subjectColorState };
+      renderSubjectColorEditor();
+    }
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+}
+
 async function autoFetchComciganTimetableIfReady() {
   const sourceSel = document.getElementById('timetable-source-sel');
+  if (sourceSel?.value === 'neis_auto') { await loadNeisAutoTimetable(); return; }
   if (!sourceSel || sourceSel.value !== 'comcigan') return;
   await fetchComciganTimetable({ announceMissing: false });
 }
@@ -1558,7 +1597,7 @@ function renderSubjectColorEditor() {
   if (!root) return;
   const subjects = Object.keys(subjectColorState);
   if (!subjects.length) {
-    root.innerHTML = '<div class="settings-note">학급 시간표 엑셀을 업로드하면 과목별 색상을 설정할 수 있습니다.</div>';
+    root.innerHTML = '<div class="settings-note">학급 시간표를 불러오면 과목별 색상을 설정할 수 있습니다.</div>';
     return;
   }
   root.innerHTML = subjects.map((subject) => `

@@ -23,12 +23,15 @@ async function render(container) {
     <div class="page-wrap">
       <div class="page-header">
         <h1 class="page-header-title">시간표 관리</h1>
-        <div class="flex gap-2">
+        <div class="flex gap-2" id="tt-manual-actions">
           <button class="btn btn-secondary" id="tt-clear">초기화</button>
           <button class="btn btn-primary" id="tt-save">저장</button>
         </div>
       </div>
 
+      <div id="tt-neis"></div>
+
+      <div id="tt-manual">
       <details class="card tt-import" id="tt-import">
         <summary>사진·AI로 시간표 채우기</summary>
         <div style="display:flex;flex-direction:column;gap:10px">
@@ -65,6 +68,7 @@ async function render(container) {
 
         <div class="text-sm text-muted">장소는 따로 분리하지 않고, 사진에 보이는 셀 텍스트를 그대로 과목 칸에 저장합니다.</div>
       </div>
+      </div>
     </div>
   `;
 }
@@ -82,6 +86,169 @@ async function init() {
   renderTable();
   bindEvents();
   renderAiCapabilityNotice();
+  neisWeek = 0;
+  neisPick = { grade: '', subjects: [], subject: '', message: '' };
+  await renderNeis();
+}
+
+// ── 나이스 자동 시간표 ─────────────────────────────────────
+let neisWeek = 0;
+let neisPick = { grade: '', subjects: [], subject: '', message: '' };
+let neisTurn = 0;
+
+async function renderNeis() {
+  const root = document.getElementById('tt-neis');
+  if (!root) return;
+  const turn = ++neisTurn;
+  const lib = window.neisTimetable;
+  const config = await lib.getConfig();
+  if (turn !== neisTurn || !root.isConnected) return;
+  document.getElementById('tt-manual').hidden = config.enabled;
+  document.getElementById('tt-manual-actions').hidden = config.enabled;
+  if (config.enabled && !root.innerHTML) root.innerHTML = '<div class="card tt-card text-muted">나이스 시간표를 불러오는 중입니다...</div>';
+  const week = config.enabled ? await lib.teacherWeek(neisWeek) : null;
+  if (turn !== neisTurn || !root.isConnected) return;
+
+  root.innerHTML = `
+    <div class="card tt-card" style="margin-bottom:16px">
+      <div class="flex items-center justify-between gap-3">
+        <div>
+          <div style="font-size:15px;font-weight:600">나이스 자동 시간표</div>
+          <div class="text-muted" style="font-size:13px">담당 수업을 한 번 골라 두면 매주 바뀐 시간표가 자동으로 들어옵니다. 끄면 직접 입력한 시간표로 돌아갑니다.</div>
+        </div>
+        <label class="toggle-switch"><input type="checkbox" id="tt-neis-on" aria-label="나이스 자동 시간표 사용" ${config.enabled ? 'checked' : ''}><span class="toggle-track"></span></label>
+      </div>
+      ${week ? neisLessonsHtml(config) : ''}
+    </div>
+    ${week ? neisGridHtml(week) : ''}`;
+
+  document.getElementById('tt-neis-on').onchange = async (event) => {
+    await lib.saveConfig({ ...await lib.getConfig(), enabled: event.target.checked });
+    await renderNeis();
+  };
+  if (!week) return;
+  root.querySelectorAll('[data-remove]').forEach((button) => {
+    button.onclick = () => saveLessons((lessons) => lessons.filter((_, index) => index !== Number(button.dataset.remove)));
+  });
+  document.getElementById('tt-neis-grade').onchange = (event) => loadNeisSubjects(event.target.value);
+  document.getElementById('tt-neis-subject').onchange = (event) => { neisPick.subject = event.target.value; renderNeis(); };
+  root.querySelectorAll('[data-class]').forEach((box) => {
+    box.onchange = () => {
+      const lesson = { grade: neisPick.grade, classNum: box.dataset.class, subject: neisPick.subject };
+      const checked = box.checked;
+      return saveLessons((lessons) => {
+        const others = lessons.filter((item) => !sameLesson(item, lesson));
+        return checked ? [...others, lesson] : others;
+      });
+    };
+  });
+  document.getElementById('tt-neis-prev').onclick = () => { neisWeek -= 1; renderNeis(); };
+  document.getElementById('tt-neis-next').onclick = () => { neisWeek += 1; renderNeis(); };
+  root.querySelectorAll('[data-slot]').forEach((button) => { button.onclick = () => openNeisCell(week, button.dataset.slot); });
+}
+
+const sameLesson = (a, b) => String(a.grade) === String(b.grade) && String(a.classNum) === String(b.classNum) && a.subject === b.subject;
+
+async function saveLessons(change) {
+  const config = await window.neisTimetable.getConfig();
+  await window.neisTimetable.saveConfig({ ...config, lessons: change(config.lessons) });
+  await renderNeis();
+}
+
+async function loadNeisSubjects(grade) {
+  neisPick = { grade, subjects: [], subject: '', message: grade ? '과목을 불러오는 중입니다...' : '' };
+  await renderNeis();
+  if (!grade) return;
+  let subjects = [], message = '';
+  try {
+    subjects = await window.neisTimetable.gradeSubjects(grade);
+    if (!subjects.length) message = '최근 4주 동안 나이스에 올라온 시간표가 없습니다.';
+  } catch (error) { message = error.message; }
+  if (neisPick.grade !== grade) return;
+  neisPick = { grade, subjects, subject: '', message };
+  await renderNeis();
+}
+
+function neisLessonsHtml(config) {
+  const classes = (neisPick.subjects.find((item) => item.subject === neisPick.subject) || { classes: [] }).classes;
+  return `
+    <div>
+      <div style="font-size:13px;font-weight:600;margin-bottom:8px">담당 수업</div>
+      <div class="flex gap-2 flex-wrap">
+        ${config.lessons.map((lesson, index) => `<button class="btn btn-secondary btn-sm" data-remove="${index}" title="담당 수업에서 빼기">${escapeHtml(window.neisTimetable.lessonLabel(lesson))} ×</button>`).join('')
+          || '<span class="text-muted" style="font-size:13px">아직 고른 수업이 없습니다. 아래에서 학년, 과목, 반을 차례로 고르세요.</span>'}
+      </div>
+      <div class="flex gap-2 flex-wrap items-center" style="margin-top:12px">
+        <select class="input" id="tt-neis-grade" aria-label="학년" style="width:110px">
+          <option value="">학년</option>
+          ${[1, 2, 3, 4, 5, 6].map((grade) => `<option value="${grade}" ${String(grade) === neisPick.grade ? 'selected' : ''}>${grade}학년</option>`).join('')}
+        </select>
+        <select class="input" id="tt-neis-subject" aria-label="과목" style="width:240px" ${neisPick.subjects.length ? '' : 'disabled'}>
+          <option value="">과목</option>
+          ${neisPick.subjects.map((item) => `<option value="${escapeHtml(item.subject)}" ${item.subject === neisPick.subject ? 'selected' : ''}>${escapeHtml(item.subject)}</option>`).join('')}
+        </select>
+        ${classes.map((classNum) => {
+          const checked = config.lessons.some((item) => sameLesson(item, { grade: neisPick.grade, classNum, subject: neisPick.subject }));
+          return `<label class="flex items-center gap-2" style="font-size:13px"><input type="checkbox" data-class="${escapeHtml(classNum)}" ${checked ? 'checked' : ''}>${escapeHtml(classNum)}반</label>`;
+        }).join('')}
+      </div>
+      <div class="text-muted" role="status" style="font-size:13px;margin-top:8px">${escapeHtml(neisPick.message) || '이동수업은 과목 이름 뒤에 글자나 숫자가 붙어 있을 수 있습니다. 새 학년이 되면 담당 수업을 다시 골라 주세요.'}</div>
+    </div>`;
+}
+
+function neisGridHtml(week) {
+  const cells = Object.fromEntries(week.cells.map((cell) => [`${cell.day_of_week}_${cell.period}`, cell]));
+  const periods = week.cells.reduce((max, cell) => Math.max(max, cell.period), MAX_PERIOD);
+  const note = week.warning || (week.config.lessons.length && week.hasData && !week.cells.some((cell) => cell.auto)
+    ? '이 주에는 담당 수업과 맞는 시간이 없습니다. 방학이나 시험 기간이 아니라면 담당 수업을 확인해 주세요.' : '');
+  return `
+    <div class="card tt-card">
+      <div class="flex items-center gap-2">
+        <button class="btn btn-secondary btn-sm" id="tt-neis-prev" aria-label="이전 주">‹</button>
+        <span style="min-width:64px;text-align:center;font-weight:600">${window.neisTimetable.weekLabel(neisWeek)}</span>
+        <button class="btn btn-secondary btn-sm" id="tt-neis-next" aria-label="다음 주">›</button>
+        <span class="text-muted" style="font-size:13px">칸을 누르면 보강이나 회의를 적을 수 있습니다. 직접 고친 칸(✎)은 자동으로 바뀌지 않습니다.</span>
+      </div>
+      ${note ? `<div style="font-size:13px;color:var(--warning)">${escapeHtml(note)}</div>` : ''}
+      <div style="overflow-x:auto">
+        <table style="width:100%;border-collapse:separate;border-spacing:4px;table-layout:fixed">
+          <thead><tr><th class="tt-th-period">교시</th>${DAYS.map((day, i) => `<th>${day} ${Number(week.dates[i].slice(4, 6))}/${Number(week.dates[i].slice(6))}</th>`).join('')}</tr></thead>
+          <tbody>${Array.from({ length: periods }, (_, i) => i + 1).map((period) => `
+            <tr><td class="tt-period-cell">${period}교시</td>${DAYS.map((_, day) => {
+              const cell = cells[`${day}_${period}`] || {};
+              return `<td><button class="tt-neis-cell${cell.subject ? ' filled' : ''}" data-slot="${day}_${period}" aria-label="${DAYS[day]} ${period}교시 고치기">${escapeHtml(cell.subject) || (cell.edited ? '비움' : '')}${cell.edited ? ' ✎' : ''}</button></td>`;
+            }).join('')}</tr>`).join('')}</tbody>
+        </table>
+      </div>
+    </div>`;
+}
+
+function openNeisCell(week, slot) {
+  const [day, period] = slot.split('_').map(Number);
+  const cell = week.cells.find((item) => item.day_of_week === day && item.period === period) || { subject: '', auto: '', edited: '' };
+  const date = week.dates[day];
+  window.showModal(`
+    <div class="modal-header"><span class="modal-title">${Number(date.slice(4, 6))}월 ${Number(date.slice(6))}일(${DAYS[day]}) ${period}교시</span><button class="modal-close" data-close aria-label="닫기">×</button></div>
+    <div class="modal-body">
+      <div class="settings-note" style="margin-bottom:12px">나이스 내용: ${escapeHtml(cell.auto) || '수업 없음'}</div>
+      <div class="form-row"><label for="tt-cell-text">표시할 내용 (비워 두면 빈 시간)</label><input class="input" id="tt-cell-text" maxlength="60" value="${escapeHtml(cell.subject)}"></div>
+      <label class="flex items-center gap-2"><input type="radio" name="tt-cell-mode" value="date" ${cell.edited === 'weekly' ? '' : 'checked'}>이 날만</label>
+      <label class="flex items-center gap-2" style="margin-top:6px"><input type="radio" name="tt-cell-mode" value="weekly" ${cell.edited === 'weekly' ? 'checked' : ''}>매주 ${DAYS[day]}요일 ${period}교시 (나이스 내용이 위와 같을 때)</label>
+    </div>
+    <div class="modal-footer">
+      ${cell.edited ? '<button class="btn btn-secondary" id="tt-cell-reset">나이스 내용으로 되돌리기</button>' : ''}
+      <button class="btn btn-primary" id="tt-cell-save">저장</button>
+    </div>`);
+  const save = async (mode) => {
+    const text = document.getElementById('tt-cell-text').value.trim();
+    const lib = window.neisTimetable;
+    await lib.saveConfig(lib.editCell(await lib.getConfig(), { date, day, period, auto: cell.auto, text, mode: text === cell.auto ? 'none' : mode }));
+    window.closeModal();
+    await renderNeis();
+  };
+  document.getElementById('tt-cell-save').onclick = () => save(document.querySelector('input[name="tt-cell-mode"]:checked').value);
+  const reset = document.getElementById('tt-cell-reset');
+  if (reset) reset.onclick = () => save('none');
 }
 
 // 선택한 AI가 'AI 분석 후 채우기'로 시간표를 읽을 수 있는지 미리 알려 준다.

@@ -957,7 +957,7 @@ test('no built-in passwords: grades stay locked until set and resets go by email
     firestore.Timestamp={fromMillis:n=>({toMillis:()=>n})};
     const admin={initializeApp(){},firestore,auth:()=>({verifyIdToken:async()=>({uid:'u'}),updateUser:async(...a)=>updates.push(a)})};
     const functions={https:{HttpsError,onCall:f=>f,onRequest:f=>f}};functions.region=functions.runWith=()=>functions;functions.firestore={document:()=>({onWrite:f=>f})};
-    const ctx=context({exports:{},Buffer,require:n=>n==='firebase-admin'?admin:n==='firebase-functions'?functions:n==='./school'?require(path.join(root,'functions/school.js')):require(n)});
+    const ctx=context({exports:{},Buffer,require:n=>n==='firebase-admin'?admin:n==='firebase-functions'?functions:n==='./school'||n==='./neis'?require(path.join(root,'functions',n)):require(n)});
     vm.runInContext(read('functions/index.js'),ctx);
     const call=async(name,body)=>{
       const out={}; const res={set(){},status(s){out.status=s;return this;},json(b){out.body=b;}};
@@ -985,4 +985,62 @@ test('no built-in passwords: grades stay locked until set and resets go by email
   await assert.rejects(ctx.window.appAuthAdminSendPasswordReset('t@example.com'));
   assert.equal(sent.length,1);
   assert.doesNotMatch(read('src/pages/user_management.js'),/000000|기본값:/);
+});
+
+test('neis timetable server hides the key, reads every page and validates input', async () => {
+  const {createTimetableApi}=require(path.join(root,'functions/neis.js'));
+  const now=()=>Date.UTC(2026,11,28);const urls=[];
+  const row=(p,c='3')=>({ALL_TI_YMD:'20261228',CLASS_NM:c,PERIO:String(p),ITRT_CNTNT:' 과학 '});
+  const fetchJson=async url=>{urls.push(url);const u=new URL(url);
+    if(url.includes('schoolInfo'))return {schoolInfo:[{head:[{list_total_count:1}]},{row:[{SCHUL_KND_SC_NM:'중학교'}]}]};
+    return {misTimetable:[{head:[{list_total_count:3}]},{row:u.searchParams.get('pIndex')==='1'?[row(1),row(1)]:[row(2)]}]};};
+  const get=createTimetableApi({getKey:()=>'secret-key',fetchJson,now});
+  const body={eduCode:'B10',schoolCode:'7000000',grade:2,from:'20261228'};
+  const out=await get(body);
+  assert.deepEqual(out.entries.map(e=>[e.period,e.subject]),[[1,'과학'],[2,'과학']]);
+  assert.equal(new URL(urls[1]).searchParams.get('TI_TO_YMD'),'20270101');
+  const count=urls.length;await get(body);assert.equal(urls.length,count);
+  for(const bad of [{schoolCode:'1&KEY=x'},{grade:9},{from:'20200101'},{eduCode:''}])await assert.rejects(get({...body,...bad}),{code:'invalid-argument'});
+  const broken=createTimetableApi({getKey:()=>'secret-key',fetchJson:async url=>{throw new Error(url);},now});
+  await assert.rejects(broken(body),error=>error.status===503&&!error.message.includes('secret-key'));
+});
+
+test('neis timetable week, teacher lessons and manual edits', () => {
+  const lib=require(path.join(root,'src/neis_timetable.js'));
+  const dates=lib.weekDates(0,new Date(2026,11,31));
+  assert.deepEqual(dates,['20261228','20261229','20261230','20261231','20270101']);
+  assert.equal(lib.weekDates(0,new Date(2027,0,3))[0],'20261228');assert.equal(lib.weekDates(1,new Date(2026,11,28))[0],'20270104');
+  assert.equal(lib.sourceOf({}),'neis_auto');assert.equal(lib.sourceOf({class_timetable_json:'[{"subject":"국어"}]'}),'neis_excel');
+  assert.equal(lib.sourceOf({timetable_source:'comcigan'}),'comcigan');
+  const e=(date,classNum,period,subject)=>({date,classNum,period,subject});
+  const rows=[e(dates[0],'03',1,'과학'),e(dates[0],'4',1,'과학'),e(dates[0],'3',2,'화학A'),e(dates[0],'3',2,'물리B'),e('20270104','3',3,'과학')];
+  assert.deepEqual(lib.classCells(rows,dates,'3').map(c=>[c.period,c.subject]),[[1,'과학'],[2,'화학A / 물리B']]);
+  let config=lib.parseConfig(JSON.stringify({enabled:true,lessons:[{grade:'2',classNum:'3',subject:'과학'}]}));
+  const view=entries=>lib.teacherCells(config,{2:entries},dates).map(c=>[c.day_of_week,c.period,c.subject]);
+  assert.deepEqual(view(rows),[[0,1,'203 과학']]);
+  const now=new Date(2026,11,28);
+  // 매주 회의: 그 시간에 수업이 새로 들어오면 수업을 가리지 않는다.
+  config=lib.editCell(config,{date:dates[1],day:1,period:4,auto:'',text:'회의',mode:'weekly'},now);
+  assert.deepEqual(view(rows),[[0,1,'203 과학'],[1,4,'회의']]);
+  assert.deepEqual(view([e(dates[1],'3',4,'과학')]),[[1,4,'203 과학']]);
+  // 그 날만 고친 칸은 자동 내용이 바뀌어도 남고, 다른 주에는 영향이 없다.
+  config=lib.editCell(config,{date:dates[0],day:0,period:1,auto:'203 과학',text:'보강',mode:'date'},now);
+  assert.equal(view([])[0][2],'보강');
+  assert.equal(lib.teacherCells(config,{2:[e('20270104','3',1,'과학')]},lib.weekDates(1,now))[0].subject,'203 과학');
+  config=lib.editCell(config,{date:dates[0],day:0,period:1,auto:'203 과학',text:'',mode:'none'},now);
+  config=lib.editCell(config,{date:dates[1],day:1,period:4,auto:'',text:'',mode:'none'},now);
+  assert.deepEqual(config.dates,{});assert.deepEqual(config.weekly,{});
+});
+
+test('neis week cache survives failures and is not sent to the cloud', async () => {
+  const settings={edu_office_code:'B10',school_code:'7000000',class_year:'2',class_num:'3'};let fail=false,calls=0;
+  const nativeApi={getSetting:async(k,d)=>settings[k]??d,setSetting:async(k,v)=>{settings[k]=v;},getAllSettings:async()=>settings};
+  const ctx=context({AbortSignal,window:{nativeApi,api:{setSetting:()=>assert.fail('cache must stay local')},__neisTimetableUrl:'x',firebase:{auth:()=>({currentUser:{getIdToken:async()=>'t'}})}},
+    fetch:async(_,o)=>{calls++;if(fail)throw new Error('offline');const {from}=JSON.parse(o.body);return {ok:true,json:async()=>({ok:true,entries:[{date:from,classNum:'3',period:1,subject:'과학'}]})};}});
+  vm.runInContext(read('src/neis_timetable.js'),ctx);const lib=ctx.window.neisTimetable;
+  await Promise.all([lib.classWeek(0),lib.classWeek(0)]);assert.equal(calls,1);
+  fail=true;const week=await lib.classWeek(0,{force:true});
+  assert.equal(week.cells[0].subject,'과학');assert.match(week.warning,/연결/);
+  await assert.rejects(lib.classWeek(1),/연결/);
+  assert.equal((await lib.classWeek(1,{cacheOnly:true})).cells.length,0);
 });

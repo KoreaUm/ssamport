@@ -286,3 +286,22 @@ exports.syncSchoolItem = functions.region('asia-northeast3').runWith({ maxInstan
     }
     await syncItem(db, params.schoolId, params.deptId, params.itemId);
   });
+
+const { createTimetableApi, NeisError } = require('./neis');
+const getNeisTimetable = createTimetableApi({
+  // 인증키는 firebase functions:secrets:set NEIS_API_KEY 로 넣는다.
+  getKey: () => String(process.env.NEIS_API_KEY || '').trim(),
+  fetchJson: async url => (await fetch(url, { signal: AbortSignal.timeout(15000) })).json()
+});
+
+exports.neisTimetable = functions.region('asia-northeast3').runWith({ maxInstances: 10, secrets: ['NEIS_API_KEY'] }).https.onRequest(async (req, res) => {
+  if (req.method === 'OPTIONS') return sendJson(res, 204, {});
+  if (req.method !== 'POST') return sendJson(res, 405, { ok: false, message: 'POST만 지원합니다.' });
+  try {
+    await getUser(await uidFromRequest(req, null));
+    return sendJson(res, 200, { ok: true, ...(await getNeisTimetable(req.body || {})) });
+  } catch (error) {
+    if (error instanceof NeisError) return sendJson(res, error.status, { ok: false, code: error.code, message: error.message });
+    return sendError(res, error);
+  }
+});
