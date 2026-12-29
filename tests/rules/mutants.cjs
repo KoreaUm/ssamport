@@ -19,6 +19,7 @@ const M = [
   ['공개 일정 직접 쓰기 허용', 'match /sharedEvents/{docId} {\n        allow read: if isMember();\n        allow write: if false;', 'match /sharedEvents/{docId} {\n        allow read: if isMember();\n        allow write: if isMember();', '역할·부서'],
   ['초대 코드 공개', 'match /invites/{docId} {\n        allow read, write: if false;', 'match /invites/{docId} {\n        allow read: if isMember();', '학교 관리자는'],
   ['2단계 인증 정보 공개', 'match /managerMfa/{userId} {\n      allow read, write: if false;', 'match /managerMfa/{userId} {\n      allow read: if isSelf(userId);', '2단계 인증 정보'],
+  ['학교 코드 목록 공개', 'match /schoolCodes/{docId} {\n      allow read: if isAdmin();', 'match /schoolCodes/{docId} {\n      allow read: if signedIn();', '앱 운영자'],
   ['관리 되찾기 신청 공개', 'match /recoveryRequests/{userId} {\n        allow get: if isManager() || (isMember() && isSelf(userId));\n        allow list: if isManager();', 'match /recoveryRequests/{userId} {\n        allow read: if isMember();', '2단계 인증 정보'],
   ['운영자에게 업무 공개', "validAssignee() {", "validAssignee() {", '앱 운영자', s => s.replace(/(isMine\(\) \{[\s\S]*?allow read: if inDept\(d\) \|\| isLeader\(\))/, '$1 || isAdmin()')],
   ['보관 부서 확인 제거', 'data.archived == false', 'data.archived is bool', '보관된 부서'],

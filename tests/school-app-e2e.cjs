@@ -24,7 +24,6 @@ BrowserWindow.prototype.show = BrowserWindow.prototype.focus = function () {};
 dialog.showMessageBox = async () => ({ response: 0 });
 process.env.GCLOUD_PROJECT = 'demo-ssamport';
 const { schoolApi } = require('../functions/index.js'); // 여기서 admin도 준비된다
-const { codeAt, STEP_MS } = require('../functions/mfa.js');
 const admin = require('../functions/node_modules/firebase-admin');
 const server = require('node:http').createServer((req, res) => {
   let raw = '';
@@ -56,14 +55,16 @@ require('../main.js');
   while (!(win = BrowserWindow.getAllWindows()[0])) await new Promise(r => setTimeout(r, 50));
   if (win.webContents.isLoading()) await new Promise(r => win.webContents.once('did-finish-load', r));
   const js = async code => { try { return await win.webContents.executeJavaScript(`(async()=>{const until=async(f,l)=>{const e=Date.now()+12000;while(Date.now()<e){try{const v=f();if(v)return v;}catch(_){}await new Promise(r=>setTimeout(r,50));}throw Error('나오지 않음: '+l+' | '+document.body.innerText.slice(0,500));};${code}})()`); } catch (e) { throw new Error(`${code}\n${e.message}`); } };
-  await js(`const b=await until(()=>document.querySelector('[data-auth-mode="signup"]'),'로그인 화면');b.click();await until(()=>document.getElementById('auth-name'),'가입 화면');document.getElementById('auth-email').value='app@example.test';document.getElementById('auth-password').value='test-only-app';document.getElementById('auth-name').value='김교사';document.getElementById('auth-submit-btn').click();await until(()=>!document.getElementById('auth-overlay'),'가입 완료')`);
+  await js(`const b=await until(()=>document.querySelector('[data-auth-mode="signup"]'),'로그인 화면');b.click();await until(()=>document.getElementById('auth-name'),'가입 화면');document.getElementById('auth-email').value='app@example.test';document.getElementById('auth-password').value='test-only-app';document.getElementById('auth-name').value='김교사';document.getElementById('auth-submit-btn').click();await until(()=>document.getElementById('auth-agree-msg').textContent.includes('동의'),'동의 요청');if(document.getElementById('auth-name').value!=='김교사'||appAuthGetState().uid)throw Error('동의 없이 가입되거나 입력이 지워짐');document.getElementById('auth-agree').checked=true;document.getElementById('auth-submit-btn').click();await until(()=>!document.getElementById('auth-overlay'),'가입 완료')`);
   const uid = await js(`return appAuthGetState().uid`), S = 'schools/M10_0000008', db = admin.firestore();
+  for (let i = 0; i < 40 && !(await db.doc(`users/${uid}/settings/consent`).get()).exists; i++) await new Promise(r => setTimeout(r, 100));
+  assert.equal((await db.doc(`users/${uid}/settings/consent`).get()).data().signup.version, 1);
+  assert.equal((await db.doc(`users/${uid}`).get()).data().displayName, '김교사'); // 가입할 때 적은 이름이 빠지지 않는다
   await js(`await navigateTo('my_school');await until(()=>document.getElementById('page-content').innerText.includes('이메일 인증'),'미인증 안내')`);
   await Promise.all([admin.auth().updateUser(uid, { emailVerified: true }), db.doc(S).set({ name: '한누리고등학교', status: 'active' }), db.doc(`${S}/departments/r`).set({ name: '연구부', kind: 'dept', archived: false }), db.doc(`${S}/departments/g`).set({ name: '2학년 교무실', kind: 'grade', archived: false }),
     db.doc(`${S}/members/${uid}`).set({ name: '김교사', status: 'active', isManager: true, isLeader: false, depts: { r: 'head', g: 'member' } }), db.doc(`memberships/${uid}`).set({ status: 'active', schoolId: 'M10_0000008', schoolName: '한누리고등학교' })]);
   await js(`await schoolNet.refreshVerification();await navigateTo('my_school');(await until(()=>document.getElementById('ms-room'),'우리 학교')).click();await until(()=>document.getElementById('dr-add'),'부서실');`);
   assert.equal(await js(`return document.querySelector('#page-content h1').textContent`), '부서실');
-  assert.equal(await js(`return typeof window.qrcode`), 'function'); // 2단계 인증 설정에 쓰는 QR
   // 진짜 대화상자로 저장
   await js(`document.getElementById('dr-add').click();await until(()=>document.getElementById('dr-form'),'입력 창');document.getElementById('dr-title').value='교내 연수 준비';document.getElementById('dr-who').value='${uid}';document.getElementById('dr-save').click();await until(()=>!document.getElementById('dr-form')&&document.querySelector('.dr-chip[data-item]'),'저장')`);
   // 메뉴에서 찾을 수 있다
@@ -92,8 +93,7 @@ require('../main.js');
   const op = await make('appop', 'admin'), victim = await make('appvictim', 'user');
   await js(`(document.querySelector('[data-auth-mode="login"]')||{click(){}}).click();document.getElementById('auth-email').value='appop@example.test';document.getElementById('auth-password').value='test-only-appop';document.getElementById('auth-submit-btn').click();await until(()=>!document.getElementById('auth-overlay')&&appAuthGetState().isAdmin,'운영자 로그인')`);
   await js(`await navigateTo('settings');await until(()=>document.getElementById('auth-logout-btn'),'설정');if(document.getElementById('account-delete-btn'))throw Error('운영자에게 본인 삭제 단추가 보임');await navigateTo('user_management');(await until(()=>document.querySelector('.user-delete-btn[data-uid="${victim}"]'),'삭제 단추')).click();if(document.querySelector('.user-delete-btn[data-uid="${op}"]'))throw Error('본인 삭제 단추')`);
-  const secret = await js(`return (await until(()=>document.getElementById('sn-secret'),'2단계 인증 설정')).textContent.replace(/\\s/g,'')`);
-  await js(`document.getElementById('sn-code').value='${codeAt(secret, Math.floor(Date.now() / STEP_MS))}';document.getElementById('sn-ask-ok').click();await until(()=>document.querySelectorAll('#sn-recovery b').length===8,'복구 코드');document.getElementById('sn-ask-ok').click();await until(()=>!document.querySelector('.user-delete-btn[data-uid="${victim}"]')&&document.querySelector('#page-content').innerText.includes('appop'),'목록에서 사라짐')`);
+  await js(`await until(()=>!document.querySelector('.user-delete-btn[data-uid="${victim}"]')&&document.querySelector('#page-content').innerText.includes('appop'),'목록에서 사라짐')`);
   assert.equal((await db.doc(`users/${victim}`).get()).exists, false);
   console.log('school app e2e passed');
   quit();

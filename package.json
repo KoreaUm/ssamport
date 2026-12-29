@@ -15,6 +15,7 @@
     "test": "node tests/run.cjs",
     "test:smoke": "electron tests/electron-smoke.cjs",
     "check:school": "electron tests/school-live-check.cjs",
+    "demo:school": "electron tests/dept-room-demo.cjs",
     "test:rules": "node tests/rules/run.cjs"
   },
   "dependencies": {
@@ -24,7 +25,6 @@
     "firebase": "^12.12.1",
     "iconv-lite": "^0.6.3",
     "pdf-parse": "^1.1.1",
-    "qrcode-generator": "^2.0.4",
     "tesseract.js": "^7.0.0",
     "xlsx": "^0.18.5",
     "yauzl": "^3.3.0"

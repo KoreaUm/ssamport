@@ -51,20 +51,44 @@ async function getCalendar(eduCode, schoolCode, yearMonth) {
   }));
 }
 
-async function searchSchools(keyword) {
-  const query = encodeURIComponent(keyword.trim());
-  if (!query) return [];
-  const url = `https://open.neis.go.kr/hub/schoolInfo?Type=json&pIndex=1&pSize=30&SCHUL_NM=${query}`;
-  const json = await fetchJson(url);
-  if (!json?.schoolInfo) return [];
-  const rows = json.schoolInfo[1]?.row || [];
-  return rows.map((row) => ({
+// 교육청 코드. 지역 이름을 앞에 붙여 검색하면(예: 대전 중앙초) 그 지역에서만 찾는다.
+const OFFICES = { 서울: 'B10', 부산: 'C10', 대구: 'D10', 인천: 'E10', 광주: 'F10', 대전: 'G10', 울산: 'H10', 세종: 'I10', 경기: 'J10', 강원: 'K10', 충북: 'M10', 충남: 'N10', 전북: 'P10', 전남: 'Q10', 경북: 'R10', 경남: 'S10', 제주: 'T10' };
+// 나이스에는 정식 이름만 있어 줄임말을 풀어서도 찾는다.
+const SHORT = { 여고: '여자고등학교', 여중: '여자중학교', 여상: '여자상업고등학교', 공고: '공업고등학교', 상고: '상업고등학교', 농고: '농업고등학교', 과고: '과학고등학교', 외고: '외국어고등학교', 예고: '예술고등학교', 체고: '체육고등학교', 초: '초등학교', 중: '중학교', 고: '고등학교' };
+
+async function searchSchools(keyword, fetcher = fetchJson) {
+  const words = String(keyword || '').trim().split(/\s+/).filter(Boolean);
+  if (!words.length) return [];
+  const office = words.length > 1 ? OFFICES[words[0]] : '';
+  const typed = (office ? words.slice(1) : words).join('');
+  const names = [...Object.keys(SHORT).filter(end => typed.length > end.length && typed.endsWith(end)).map(end => typed.slice(0, -end.length) + SHORT[end]), typed];
+  if (words.length > 1) names.push(words.join(' '));
+  const ask = async (name, code) => {
+    const json = await fetcher(`https://open.neis.go.kr/hub/schoolInfo?Type=json&pIndex=1&pSize=30&SCHUL_NM=${encodeURIComponent(name)}${code ? `&ATPT_OFCDC_SC_CODE=${code}` : ''}`);
+    const rows = json?.schoolInfo?.[1]?.row || [];
+    return { rows, more: Number(json?.schoolInfo?.[0]?.head?.[0]?.list_total_count) > rows.length };
+  };
+  const found = await Promise.all(names.map(async name => {
+    const first = await ask(name, office);
+    // 인증키 없이는 한 번에 다섯 곳까지만 알려 주므로, 더 있으면 교육청별로 나눠 다시 묻는다.
+    if (!first.more || office) return first.rows;
+    const parts = await Promise.all(Object.values(OFFICES).map(code => ask(name, code).catch(() => ({ rows: [] }))));
+    return [...first.rows, ...parts.flatMap(part => part.rows)];
+  }));
+  // '경기 여자고등학교'처럼 학교 이름을 띄어 쓴 경우도 있어 붙인 이름으로도 찾는다.
+  if (office) found.unshift((await ask(words.join(''), '').catch(() => ({ rows: [] }))).rows);
+  const schools = new Map();
+  for (const row of found.flat()) schools.set(`${row.ATPT_OFCDC_SC_CODE}|${row.SD_SCHUL_CODE}`, row);
+  // 적은 이름과 똑같은 학교, 그 이름으로 시작하는 학교 순서로 보여 준다.
+  const rank = row => (names.includes(row.SCHUL_NM) || row.SCHUL_NM === words.join('') ? 0 : names.some(name => row.SCHUL_NM.startsWith(name)) ? 1 : 2);
+  return [...schools.values()].sort((a, b) => rank(a) - rank(b)).map((row) => ({
     eduCode: row.ATPT_OFCDC_SC_CODE,
     schoolCode: row.SD_SCHUL_CODE,
     schoolName: row.SCHUL_NM,
     officeName: row.ATPT_OFCDC_SC_NM,
     schoolType: row.SCHUL_KND_SC_NM || '',
     address: row.ORG_RDNMA || row.ORG_RDNDA || '',
+    phone: row.ORG_TELNO || '',
   }));
 }
 

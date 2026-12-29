@@ -1044,3 +1044,26 @@ test('neis week cache survives failures and is not sent to the cloud', async () 
   await assert.rejects(lib.classWeek(1),/연결/);
   assert.equal((await lib.classWeek(1,{cacheOnly:true})).cells.length,0);
 });
+
+test('school search expands short names and splits by office past the five-row limit', async () => {
+  const {searchSchools}=require(path.join(root,'src/neis-api.js'));const urls=[];
+  const row=(name,office,code)=>({SCHUL_NM:name,ATPT_OFCDC_SC_CODE:office,SD_SCHUL_CODE:code,ATPT_OFCDC_SC_NM:office,ORG_RDNMA:'주소'});
+  const all=[...Array(7)].map((_,i)=>row(`중앙${i}초등학교`,'J10',`100000${i}`)).concat(row('가람중앙초등학교','G10','2000000'),row('가람여자고등학교','B10','3000000'));
+  const fetcher=async url=>{urls.push(url);const p=new URL(url).searchParams,office=p.get('ATPT_OFCDC_SC_CODE');
+    const hit=all.filter(r=>r.SCHUL_NM.includes(p.get('SCHUL_NM'))&&(!office||r.ATPT_OFCDC_SC_CODE===office));
+    return hit.length?{schoolInfo:[{head:[{list_total_count:hit.length}]},{row:hit.slice(0,5)}]}:{RESULT:{CODE:'INFO-200'}};};
+  assert.equal((await searchSchools('가람여고',fetcher))[0].schoolName,'가람여자고등학교');
+  assert((await searchSchools('초등학교',fetcher)).some(s=>s.schoolCode==='2000000'));
+  urls.length=0;const local=await searchSchools(' 대전  중앙초 ',fetcher);
+  assert.deepEqual(local.map(s=>s.schoolCode),['2000000']);assert(urls.length<=4&&urls[0].includes('G10'));
+  assert.deepEqual(await searchSchools('  ',fetcher),[]);
+});
+
+test('department room manual follows the menu switch', () => {
+  const vm=require('node:vm');const source=fs.readFileSync(path.join(root,'src/app_manual.js'),'utf8');
+  const keys=enabled=>{const window={schoolNet:{enabled}};vm.runInNewContext(source,{window});return window.APP_MANUAL.sections.map(s=>s.key);};
+  assert(keys(true).includes('dept_room')&&keys(true).includes('my_school'));
+  assert(!keys(false).includes('dept_room')&&!keys(false).includes('my_school'));
+  const on=/const ENABLED = true;/.test(fs.readFileSync(path.join(root,'src/school_network.js'),'utf8'));
+  assert.equal(require(path.join(root,'src/app_manual.js')).sections.some(s=>s.key==='dept_room'),on);
+});

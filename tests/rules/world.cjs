@@ -74,6 +74,7 @@ async function createWorld(name) {
       put(`${CLOSED}/members/closed`, all);
       for (const uid of ['member', 'manager', 'operator']) put(`managerMfa/${uid}`, { secret: 'x' });
       put('schoolApplications/app1', { applicantUid: 'stranger' });
+      put('schoolCodes/M10_9', { hash: 'x', schoolName: '한국초등학교' });
       await batch.commit();
     });
   };

@@ -1,18 +1,16 @@
 // 학교 네트워크의 소속 관리 (docs/school-network-design.md).
 // 소속과 역할은 여기서만 바꾼다. 앱이 보낸 값은 믿지 않고 항상 서버 문서로 권한을 확인한다.
 const crypto = require('crypto');
-const { newSecret, matchStep } = require('./mfa');
 
 const REAUTH_MS = 30 * 60 * 1000;
 const INVITE_MS = 7 * 24 * 60 * 60 * 1000;
+const SCHOOL_CODE_MS = 14 * 24 * 60 * 60 * 1000;
 const TRY_WINDOW_MS = 60 * 60 * 1000;
 const TRY_LIMIT = 10;
-const MFA_SESSION_MS = 30 * 60 * 1000;
-const MFA_SETUP_MS = 15 * 60 * 1000;
-const MFA_FREE_TRIES = 5; // 이만큼 틀리면 잠그고, 더 틀릴 때마다 잠그는 시간을 두 배로 늘린다
 const DELETE_REAUTH_MS = 5 * 60 * 1000; // 계정 삭제는 방금 비밀번호를 입력한 사람만 할 수 있다
 const TOMBSTONE_MS = 24 * 60 * 60 * 1000;
 const GONE = '탈퇴한 선생님';
+const OPERATOR = '쌤포트 운영자';
 const RECOVER_WAIT_MS = 3 * 24 * 60 * 60 * 1000; // 지금 관리자가 알아차리고 거절할 시간
 const DEPT_KINDS = ['dept', 'grade', 'tf']; // 부서, 학년 교무실, 임시 모임
 const DEPT_LIMIT = 80;
@@ -40,7 +38,7 @@ function newCode() {
   return Array.from(crypto.randomBytes(10), b => CODE_CHARS[b % 32]).join('');
 }
 
-// 학교 이름과 대표번호는 신청자가 적은 값이 아니라 NEIS 공개 정보에서 가져온다.
+// 학교 이름과 대표번호는 앱이 보낸 값이 아니라 NEIS 공개 정보에서 가져온다.
 async function lookupNeis(eduCode, schoolCode) {
   const url = `https://open.neis.go.kr/hub/schoolInfo?Type=json&pIndex=1&pSize=2&ATPT_OFCDC_SC_CODE=${eduCode}&SD_SCHUL_CODE=${schoolCode}`;
   let json;
@@ -65,8 +63,9 @@ function createSchoolApi({ db, FieldValue, Timestamp, deleteAuthUser, lookupScho
   const requestRef = (id, uid) => schoolRef(id).collection('joinRequests').doc(uid);
   const deptRef = (id, deptId) => schoolRef(id).collection('departments').doc(deptId);
   const inviteRef = id => schoolRef(id).collection('invites').doc('current');
+  const schoolCodeRef = id => db.collection('schoolCodes').doc(id);
   const codeRef = hash => db.collection('inviteCodes').doc(hash);
-  const mfaRef = uid => db.collection('managerMfa').doc(uid);
+  const mfaRef = uid => db.collection('managerMfa').doc(uid); // 없앤 2단계 인증이 남긴 자료. 지울 때만 쓴다
   const recoverRef = (id, uid) => schoolRef(id).collection('recoveryRequests').doc(uid);
 
   function audit(tx, schoolId, action, actor, target) {
@@ -82,30 +81,9 @@ function createSchoolApi({ db, FieldValue, Timestamp, deleteAuthUser, lookupScho
   function requireRecentLogin(me) {
     if (now() - me.authTime * 1000 > REAUTH_MS) fail('reauth-required', '본인 확인을 위해 비밀번호를 다시 입력해 주세요.', 403);
   }
-  // 비밀번호를 훔친 사람도 관리 작업은 못 하도록, 인증 앱 번호를 확인한 화면에서 온 요청만 받는다.
-  async function requireMfa(tx, me) {
-    const mfa = (await tx.get(mfaRef(me.uid))).data();
-    if (!mfa || !mfa.secret) fail('mfa-setup-required', '학교를 관리하려면 2단계 인증을 먼저 설정해 주세요.', 403);
-    if (!mfa.session || mfa.session.expires <= now() || !me.mfaToken || hashCode(me.mfaToken) !== mfa.session.hash) {
-      fail('mfa-required', '인증 앱의 번호를 입력해 주세요.', 403);
-    }
-  }
-  function newSession() {
-    const token = crypto.randomBytes(32).toString('hex');
-    return { token, saved: { hash: hashCode(token), expires: now() + MFA_SESSION_MS } };
-  }
-  async function requireOperator(tx, me) {
+  function requireOperator(me) {
     if (me.role !== 'admin') denied('쌤포트 운영자만 사용할 수 있습니다.');
     requireRecentLogin(me);
-    await requireMfa(tx, me);
-  }
-  // 2단계 인증을 설정할 수 있는 사람: 학교 관리자와 쌤포트 운영자. 학교 관리자면 소속 정보를 돌려준다.
-  async function requireMfaUser(tx, me) {
-    requireRecentLogin(me);
-    if (me.role === 'admin') return null;
-    const context = await requireMember(tx, me);
-    if (context.member.isManager !== true) denied('학교 관리자만 사용할 수 있습니다.');
-    return context;
   }
   // 트랜잭션 안에서 호출해, 확인과 변경 사이에 권한이 바뀌는 틈을 없앤다.
   async function requireMember(tx, me) {
@@ -122,7 +100,6 @@ function createSchoolApi({ db, FieldValue, Timestamp, deleteAuthUser, lookupScho
   async function requireManager(tx, me) {
     const context = await requireMember(tx, me);
     if (context.member.isManager !== true) denied('학교 관리자만 사용할 수 있습니다.');
-    await requireMfa(tx, me);
     return context;
   }
   async function requireTarget(tx, schoolId, uid) {
@@ -161,13 +138,13 @@ function createSchoolApi({ db, FieldValue, Timestamp, deleteAuthUser, lookupScho
     tx.delete(recoverRef(schoolId, uid));
   }
   // 관리할 사람이 없어진 학교를 되찾는 신청. 지금 관리자에게도 보이고, 사흘이 지나야 운영자가 승인할 수 있다.
-  function openRecovery(tx, me, { schoolId, schoolName, info, name, position }) {
+  function openRecovery(tx, me, { schoolId, schoolName, info, name }) {
     const availableAt = Timestamp.fromMillis(now() + RECOVER_WAIT_MS);
     tx.set(applicationRef(me.uid), {
-      kind: 'recover', applicantUid: me.uid, applicantName: name, applicantEmail: me.email, position, schoolId,
+      kind: 'recover', applicantUid: me.uid, applicantName: name, applicantEmail: me.email, schoolId,
       schoolName, schoolAddress: info.address, schoolPhone: info.phone, availableAt, createdAt: stamp()
     });
-    tx.set(recoverRef(schoolId, me.uid), { name, position, availableAt, createdAt: stamp() });
+    tx.set(recoverRef(schoolId, me.uid), { name, availableAt, createdAt: stamp() });
     audit(tx, schoolId, 'recover-request', { uid: me.uid, name });
   }
 
@@ -254,34 +231,45 @@ function createSchoolApi({ db, FieldValue, Timestamp, deleteAuthUser, lookupScho
     // 이용자가 연락처로 삭제를 요청했을 때 운영자가 대신 지운다.
     async deleteUser(me, body) {
       const uid = cleanId(body.uid, '사용자');
-      return eraseAccount(uid, tx => requireOperator(tx, me));
+      return eraseAccount(uid, () => requireOperator(me));
     },
 
-    async applySchool(me, body) {
-      requireVerified(me);
+    // 운영자가 학교를 확인한 뒤 발급한다. 이 코드를 처음 넣은 선생님이 그 학교의 첫 관리자가 된다.
+    // 유효한 코드는 학교마다 하나이고, 원래 값은 저장하지 않으므로 이때만 보여 줄 수 있다.
+    async issueSchoolCode(me, body) {
       const eduCode = String(body.eduCode || ''), schoolCode = String(body.schoolCode || '');
       if (!/^[A-Z][0-9]{2}$/.test(eduCode) || !/^[0-9]{7}$/.test(schoolCode)) fail('invalid-argument', '학교를 검색해서 선택해 주세요.');
-      const name = cleanText(body.name, '이름', 2, 20), position = cleanText(body.position, '맡은 일', 0, 30);
       const schoolId = `${eduCode}_${schoolCode}`;
+      requireOperator(me);
       const info = await lookupSchool(eduCode, schoolCode);
       if (!info || !info.name) fail('not-found', 'NEIS에서 학교를 찾지 못했습니다.', 404);
+      const code = newCode(), hash = hashCode(code), expires = now() + SCHOOL_CODE_MS;
+      const isOpen = await db.runTransaction(async tx => {
+        requireOperator(me);
+        const [old, school] = await Promise.all([tx.get(schoolCodeRef(schoolId)), tx.get(schoolRef(schoolId))]);
+        if (old.exists) tx.delete(codeRef(old.data().hash));
+        const expiresAt = Timestamp.fromMillis(expires);
+        tx.set(schoolCodeRef(schoolId), { hash, schoolName: info.name, expiresAt, createdAt: stamp() });
+        tx.set(codeRef(hash), { kind: 'school', schoolId, info, issuedBy: me.uid, expiresAt });
+        return school.exists;
+      });
+      return { code: `${code.slice(0, 5)}-${code.slice(5)}`, expiresAt: expires, schoolName: info.name, isOpen };
+    },
+
+    async revokeSchoolCode(me, body) {
+      const schoolId = cleanId(body.schoolId, '학교');
       return db.runTransaction(async tx => {
-        await requireFree(tx, me.uid);
-        const school = (await tx.get(schoolRef(schoolId))).data();
-        if (school && body.recover !== true) fail('school-exists', '이미 열려 있는 학교입니다. 학교 관리자에게 초대 코드를 받아 주세요.', 409);
-        if (school) openRecovery(tx, me, { schoolId, schoolName: school.name, info, name, position });
-        else tx.set(applicationRef(me.uid), {
-          kind: 'open', applicantUid: me.uid, applicantName: name, applicantEmail: me.email, position, schoolId,
-          schoolName: info.name, schoolAddress: info.address, schoolPhone: info.phone, createdAt: stamp()
-        });
-        tx.set(membershipRef(me.uid), { status: 'applying', schoolId, schoolName: info.name, updatedAt: stamp() });
-        return { schoolName: info.name };
+        requireOperator(me);
+        const old = (await tx.get(schoolCodeRef(schoolId))).data();
+        if (!old) fail('not-found', '이미 썼거나 취소한 코드입니다.', 404);
+        tx.delete(codeRef(old.hash));
+        tx.delete(schoolCodeRef(schoolId));
+        return {};
       });
     },
 
     // 이미 소속된 선생님이 학교 관리를 되찾겠다고 신청한다.
-    async requestRecovery(me, body) {
-      const position = cleanText(body.position, '맡은 일', 0, 30);
+    async requestRecovery(me) {
       const current = (await membershipRef(me.uid).get()).data();
       if (!current || current.status !== 'active') denied('학교에 소속된 선생님만 사용할 수 있습니다.');
       const info = await lookupSchool(...current.schoolId.split('_'));
@@ -290,7 +278,7 @@ function createSchoolApi({ db, FieldValue, Timestamp, deleteAuthUser, lookupScho
         const { schoolId, school, actor } = await requireMember(tx, me);
         if (schoolId !== current.schoolId) fail('aborted', '소속 학교가 바뀌었습니다. 다시 시도해 주세요.', 409);
         if ((await tx.get(applicationRef(me.uid))).exists) fail('already-exists', '이미 신청했습니다.', 409);
-        openRecovery(tx, me, { schoolId, schoolName: school.name, info, name: actor.name, position });
+        openRecovery(tx, me, { schoolId, schoolName: school.name, info, name: actor.name });
         return {};
       });
     },
@@ -320,118 +308,31 @@ function createSchoolApi({ db, FieldValue, Timestamp, deleteAuthUser, lookupScho
       });
     },
 
-    // ── 2단계 인증 ──
-    // 이미 쓰고 있으면 지금 번호를 확인해야 새 휴대폰으로 바꿀 수 있다.
-    async mfaBegin(me) {
-      const secret = newSecret();
+    // 관리 되찾기 신청을 운영자가 승인하거나 거절한다.
+    async reviewRecovery(me, body) {
+      const uid = cleanId(body.applicantUid, '신청자'), approve = body.approve === true;
       return db.runTransaction(async tx => {
-        await requireMfaUser(tx, me);
-        const mfa = (await tx.get(mfaRef(me.uid))).data();
-        if (mfa && mfa.secret) await requireMfa(tx, me);
-        tx.set(mfaRef(me.uid), { ...mfa, pending: { secret, expires: now() + MFA_SETUP_MS } });
-        return { secret, uri: `otpauth://totp/Ssamport:${encodeURIComponent(me.email)}?secret=${secret}&issuer=Ssamport` };
-      });
-    },
-
-    async mfaConfirm(me, body) {
-      const code = String(body.code || '').replace(/\s/g, '');
-      const session = newSession(), recovery = Array.from({ length: 8 }, newCode);
-      return db.runTransaction(async tx => {
-        const context = await requireMfaUser(tx, me);
-        const mfa = (await tx.get(mfaRef(me.uid))).data(), pending = mfa && mfa.pending;
-        if (!pending || pending.expires <= now()) fail('mfa-expired', '시간이 지났습니다. 창을 닫고 처음부터 다시 해 주세요.', 409);
-        const step = /^\d{6}$/.test(code) ? matchStep(pending.secret, code, now()) : 0;
-        if (!step) fail('invalid-code', '번호가 맞지 않습니다. 인증 앱에 지금 보이는 번호를 입력해 주세요.');
-        tx.set(mfaRef(me.uid), { secret: pending.secret, lastStep: step, fails: 0, lockedUntil: 0, recovery: recovery.map(hashCode), session: session.saved });
-        if (context) audit(tx, context.schoolId, 'mfa-set', context.actor);
-        return { mfaToken: session.token, recovery: recovery.map(c => `${c.slice(0, 5)}-${c.slice(5)}`) };
-      });
-    },
-
-    // 인증 앱의 6자리 번호나, 한 번만 쓸 수 있는 복구 코드를 확인한다.
-    async mfaVerify(me, body) {
-      const code = normalizeCode(body.code), session = newSession();
-      const result = await db.runTransaction(async tx => {
-        await requireMfaUser(tx, me);
-        const mfa = (await tx.get(mfaRef(me.uid))).data();
-        if (!mfa || !mfa.secret) fail('mfa-setup-required', '2단계 인증을 먼저 설정해 주세요.', 403);
-        const reset = { fails: 0, lockedUntil: 0, session: session.saved };
-        // 복구 코드는 추측할 수 없을 만큼 길어서, 번호가 잠겨 있어도 쓸 수 있다.
-        if (mfa.recovery.includes(hashCode(code))) {
-          const recovery = mfa.recovery.filter(h => h !== hashCode(code));
-          tx.update(mfaRef(me.uid), { ...reset, recovery });
-          return { mfaToken: session.token, recoveryLeft: recovery.length };
-        }
-        if (mfa.lockedUntil > now()) return { error: ['too-many-requests', `여러 번 틀려 잠겼습니다. 약 ${Math.ceil((mfa.lockedUntil - now()) / 60000)}분 뒤에 다시 하거나 복구 코드를 입력해 주세요.`, 429] };
-        const step = /^\d{6}$/.test(code) ? matchStep(mfa.secret, code, now(), mfa.lastStep) : 0;
-        if (step) {
-          tx.update(mfaRef(me.uid), { ...reset, lastStep: step });
-          return { mfaToken: session.token };
-        }
-        const fails = mfa.fails + 1, over = fails - MFA_FREE_TRIES;
-        // 틀린 횟수는 저장되어야 하므로 오류를 밖에서 던진다.
-        tx.update(mfaRef(me.uid), { fails, lockedUntil: over >= 0 ? now() + Math.min(24 * 60, 15 * 2 ** Math.min(over, 7)) * 60000 : 0 });
-        return { error: ['invalid-code', '번호가 맞지 않습니다. 이미 쓴 번호라면 다음 번호가 나올 때까지 기다려 주세요.', 400] };
-      });
-      if (result.error) fail(...result.error);
-      return result;
-    },
-
-    // 휴대폰과 복구 코드를 모두 잃은 관리자를 다른 관리자가 풀어 준다.
-    async resetMfa(me, body) {
-      const uid = cleanId(body.uid, '선생님');
-      if (uid === me.uid) fail('invalid-argument', '본인은 휴대폰 바꾸기를 이용해 주세요.');
-      return db.runTransaction(async tx => {
-        const { schoolId, actor } = await requireManager(tx, me);
-        const target = await requireTarget(tx, schoolId, uid);
-        if (target.isManager !== true) fail('invalid-argument', '학교 관리자만 초기화할 수 있습니다.');
-        const user = (await tx.get(db.collection('users').doc(uid))).data();
-        if (!user || user.role === 'admin') denied('쌤포트 운영자의 2단계 인증은 학교에서 초기화할 수 없습니다.');
-        tx.delete(mfaRef(uid));
-        audit(tx, schoolId, 'mfa-reset', actor, { uid, name: target.name });
-        return {};
-      });
-    },
-
-    async reviewSchool(me, body) {
-      const uid = cleanId(body.applicantUid, '신청자');
-      return db.runTransaction(async tx => {
-        await requireOperator(tx, me);
+        requireOperator(me);
         const [appSnap, memSnap] = await Promise.all([tx.get(applicationRef(uid)), tx.get(membershipRef(uid))]);
         if (!appSnap.exists) fail('not-found', '이미 처리되었거나 취소된 신청입니다.', 404);
         const app = appSnap.data(), membership = memSnap.data();
-        const recover = app.kind === 'recover', active = recover && !!membership && membership.status === 'active';
-        if (!membership || !(active || membership.status === 'applying') || membership.schoolId !== app.schoolId) fail('not-found', '취소된 신청입니다.', 404);
-        if (recover) {
-          const member = (await tx.get(memberRef(app.schoolId, uid))).data();
-          if (body.approve === true) {
-            if (app.availableAt.toMillis() > now()) fail('too-early', '지금 관리자가 확인할 수 있도록 신청 후 사흘이 지나야 승인할 수 있습니다.', 409);
-            if (active) {
-              if (!member || member.status !== 'active') fail('not-found', '취소된 신청입니다.', 404);
-              tx.update(memberRef(app.schoolId, uid), { isManager: true });
-            } else {
-              newMember(tx, app.schoolId, uid, app.applicantName, app.applicantEmail, true);
-              tx.set(membershipRef(uid), { status: 'active', schoolId: app.schoolId, schoolName: app.schoolName, updatedAt: stamp() });
-            }
-            // 휴대폰을 잃은 관리자일 수 있으므로 새로 설정하게 한다. 승인하는 운영자 자신의 것은 지우지 않는다.
-            if (uid !== me.uid) tx.delete(mfaRef(uid));
-          } else if (!active) {
-            tx.set(membershipRef(uid), { status: 'rejected', schoolId: app.schoolId, schoolName: app.schoolName, updatedAt: stamp() });
+        const active = !!membership && membership.status === 'active';
+        if (app.kind !== 'recover' || !membership || !(active || membership.status === 'applying') || membership.schoolId !== app.schoolId) fail('not-found', '취소된 신청입니다.', 404);
+        const member = (await tx.get(memberRef(app.schoolId, uid))).data();
+        if (approve) {
+          if (app.availableAt.toMillis() > now()) fail('too-early', '지금 관리자가 확인할 수 있도록 신청 후 사흘이 지나야 승인할 수 있습니다.', 409);
+          if (active) {
+            if (!member || member.status !== 'active') fail('not-found', '취소된 신청입니다.', 404);
+            tx.update(memberRef(app.schoolId, uid), { isManager: true });
+          } else {
+            newMember(tx, app.schoolId, uid, app.applicantName, app.applicantEmail, true);
+            tx.set(membershipRef(uid), { status: 'active', schoolId: app.schoolId, schoolName: app.schoolName, updatedAt: stamp() });
           }
-          closeRecovery(tx, app.schoolId, uid);
-          audit(tx, app.schoolId, body.approve === true ? 'recover-approve' : 'recover-reject', { uid: me.uid, name: '쌤포트 운영자' }, { uid, name: app.applicantName });
-          return {};
-        }
-        if (body.approve === true) {
-          if ((await tx.get(schoolRef(app.schoolId))).exists) fail('school-exists', '이미 열려 있는 학교입니다.', 409);
-          tx.set(schoolRef(app.schoolId), { name: app.schoolName, status: 'active', createdAt: stamp() });
-          newMember(tx, app.schoolId, uid, app.applicantName, app.applicantEmail, true);
-          tx.set(membershipRef(uid), { status: 'active', schoolId: app.schoolId, schoolName: app.schoolName, updatedAt: stamp() });
-          audit(tx, app.schoolId, 'school-open', { uid: me.uid, name: '쌤포트 운영자' }, { uid, name: app.applicantName });
-        } else {
+        } else if (!active) {
           tx.set(membershipRef(uid), { status: 'rejected', schoolId: app.schoolId, schoolName: app.schoolName, updatedAt: stamp() });
         }
-        tx.delete(applicationRef(uid)); // 신청 정보는 처리 후 남기지 않는다
+        closeRecovery(tx, app.schoolId, uid); // 신청 정보는 처리 후 남기지 않는다
+        audit(tx, app.schoolId, approve ? 'recover-approve' : 'recover-reject', { uid: me.uid, name: OPERATOR }, { uid, name: app.applicantName });
         return {};
       });
     },
@@ -439,11 +340,11 @@ function createSchoolApi({ db, FieldValue, Timestamp, deleteAuthUser, lookupScho
     async setSchoolStatus(me, body) {
       const schoolId = cleanId(body.schoolId, '학교');
       return db.runTransaction(async tx => {
-        await requireOperator(tx, me);
+        requireOperator(me);
         if (!(await tx.get(schoolRef(schoolId))).exists) fail('not-found', '학교를 찾지 못했습니다.', 404);
         const status = body.active === true ? 'active' : 'suspended';
         tx.update(schoolRef(schoolId), { status });
-        audit(tx, schoolId, `school-${status}`, { uid: me.uid, name: '쌤포트 운영자' });
+        audit(tx, schoolId, `school-${status}`, { uid: me.uid, name: OPERATOR });
         return {};
       });
     },
@@ -476,6 +377,7 @@ function createSchoolApi({ db, FieldValue, Timestamp, deleteAuthUser, lookupScho
       });
     },
 
+    // 학교 코드와 초대 코드를 한 칸에서 받는다. 학교 코드면 학교가 열리고, 초대 코드면 가입 신청이 된다.
     async requestJoin(me, body) {
       requireVerified(me);
       const name = cleanText(body.name, '이름', 2, 20), hash = hashCode(normalizeCode(body.code));
@@ -487,11 +389,27 @@ function createSchoolApi({ db, FieldValue, Timestamp, deleteAuthUser, lookupScho
         if (limit.count >= TRY_LIMIT) return { error: ['too-many-requests', '시도가 많습니다. 한 시간 뒤에 다시 입력해 주세요.', 429] };
         await requireFree(tx, me.uid);
         const invite = codeSnap.data();
-        const school = invite && invite.expiresAt.toMillis() > now() ? (await tx.get(schoolRef(invite.schoolId))).data() : null;
-        if (!school || school.status !== 'active') {
+        const usable = !!invite && invite.expiresAt.toMillis() > now(), opening = usable && invite.kind === 'school';
+        const school = usable ? (await tx.get(schoolRef(invite.schoolId))).data() : null;
+        if (!opening && (!school || school.status !== 'active')) {
           // 실패 횟수는 저장되어야 하므로 여기서 오류를 던지지 않고 밖에서 던진다.
           tx.set(limitRef, { since: limit.since, count: limit.count + 1 });
-          return { error: ['invalid-code', '초대 코드가 맞지 않거나 기간이 지났습니다.', 400] };
+          return { error: ['invalid-code', '코드가 맞지 않거나 기간이 지났습니다.', 400] };
+        }
+        if (opening) {
+          const { schoolId, info } = invite, schoolName = school ? school.name : info.name;
+          tx.delete(codeRef(hash)); // 한 번만 쓸 수 있다
+          tx.delete(schoolCodeRef(schoolId));
+          tx.delete(limitRef);
+          tx.set(membershipRef(me.uid), { status: school ? 'applying' : 'active', schoolId, schoolName, updatedAt: stamp() });
+          // 이미 열린 학교라면 바로 관리자로 만들지 않고, 지금 관리자가 거절할 수 있는 되찾기 절차를 거친다.
+          if (school) openRecovery(tx, me, { schoolId, schoolName, info, name });
+          else {
+            tx.set(schoolRef(schoolId), { name: schoolName, status: 'active', createdAt: stamp() });
+            newMember(tx, schoolId, me.uid, name, me.email, true);
+            audit(tx, schoolId, 'school-open', { uid: me.uid, name });
+          }
+          return { schoolName, opened: !school };
         }
         tx.set(requestRef(invite.schoolId, me.uid), { name, email: me.email, createdAt: stamp() });
         tx.set(membershipRef(me.uid), { status: 'pending', schoolId: invite.schoolId, schoolName: school.name, updatedAt: stamp() });
@@ -598,8 +516,7 @@ function createSchoolApi({ db, FieldValue, Timestamp, deleteAuthUser, lookupScho
       return db.runTransaction(async tx => {
         const { schoolId, member, actor } = await requireMember(tx, me);
         const isManager = member.isManager === true;
-        if (isManager) await requireMfa(tx, me);
-        else if (member.depts[deptId] !== 'head') denied('학교 관리자나 그 부서의 부장만 할 수 있습니다.');
+        if (!isManager && member.depts[deptId] !== 'head') denied('학교 관리자나 그 부서의 부장만 할 수 있습니다.');
         const dept = await requireOpenDept(tx, schoolId, deptId);
         const target = await requireTarget(tx, schoolId, uid), before = target.depts[deptId] || '';
         if (!isManager && (role === 'head' || before === 'head')) denied('부장 지정과 해제는 학교 관리자만 할 수 있습니다.');
@@ -609,6 +526,18 @@ function createSchoolApi({ db, FieldValue, Timestamp, deleteAuthUser, lookupScho
         if (Object.keys(depts).length > 20) fail('limit', '한 선생님은 20개 부서까지 들어갈 수 있습니다.', 409);
         tx.update(memberRef(schoolId, uid), { depts });
         audit(tx, schoolId, `dept-${role || 'remove'}`, actor, { uid, name: `${target.name} / ${dept.name}` });
+        return {};
+      });
+    },
+
+    // 본인 이름만 바꾼다. 다른 사람인 척하면 알 수 있도록 바꾸기 전 이름과 함께 기록한다.
+    async renameSelf(me, body) {
+      const name = cleanText(body.name, '이름', 2, 20);
+      return db.runTransaction(async tx => {
+        const { schoolId, actor } = await requireMember(tx, me);
+        if (name === actor.name) return {};
+        tx.update(memberRef(schoolId, me.uid), { name });
+        audit(tx, schoolId, 'member-rename', actor, { uid: me.uid, name: `${actor.name} → ${name}` });
         return {};
       });
     },
@@ -649,7 +578,7 @@ function createSchoolApi({ db, FieldValue, Timestamp, deleteAuthUser, lookupScho
     if (!finishing && (!user || user.active !== true || user.deleted === true)) denied('사용할 수 없는 계정입니다.');
     return actions[action]({
       uid: token.uid, email: String(token.email || ''), emailVerified: token.email_verified === true,
-      authTime: Number(token.auth_time) || 0, role: user.role, mfaToken: String((body && body.mfaToken) || '')
+      authTime: Number(token.auth_time) || 0, role: user.role
     }, body);
   };
 }

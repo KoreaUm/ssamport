@@ -14,7 +14,6 @@ const realFetch = global.fetch;
 global.fetch = (url, ...rest) => String(url).startsWith('https://open.neis.go.kr/')
   ? Promise.resolve(new Response(JSON.stringify({ schoolInfo: [{}, { row: [{ SCHUL_NM: '한국고등학교', ORG_RDNMA: '가상시 가상로 1', ORG_TELNO: '043-000-0000' }] }] }))) : realFetch(url, ...rest);
 const { schoolApi, syncSchoolItem } = require('../functions/index.js');
-const { codeAt, STEP_MS } = require('../functions/mfa.js');
 const admin = require('../functions/node_modules/firebase-admin');
 
 const server = http.createServer((req, res) => {
@@ -34,12 +33,11 @@ const file = p => pathToFileURL(path.join(root, p)).href;
 const html = port => `<!doctype html><html lang="ko"><meta charset="utf-8"><link rel="stylesheet" href="${file('src/styles.css')}">
 <body style="overflow:auto;background:var(--bg)"><main id="page-content" style="padding:24px;overflow:auto;height:100vh;box-sizing:border-box"></main>
 ${['app', 'auth', 'firestore'].map(n => `<script src="${file(`node_modules/firebase/firebase-${n}-compat.js`)}"></script>`).join('')}
-<script src="${file('node_modules/qrcode-generator/dist/qrcode.js')}"></script>
 <script>
 window.__firebaseConfig={apiKey:'demo',projectId:'${project}'};window.__schoolApiUrl='http://127.0.0.1:${port}/';
 firebase.initializeApp(__firebaseConfig);firebase.auth().useEmulator('http://${process.env.FIREBASE_AUTH_EMULATOR_HOST}',{disableWarnings:true});firebase.firestore().useEmulator('127.0.0.1',8085);
 window.gone=[];window.navigateTo=k=>gone.push(k);window.toasts=[];window.toast=m=>toasts.push(m);window.confirm=()=>true;window.__pages={};window.registerPage=(k,m)=>{__pages[k]=m;};
-window.api={getSetting:async()=>'',neisSearchSchools:async()=>[{schoolName:'한국고등학교',eduCode:'M10',schoolCode:'0000001',address:'가상시 가상로 1'}]};
+window.api={getSetting:async()=>'',neisSearchSchools:async()=>[{schoolName:'한국고등학교',eduCode:'M10',schoolCode:'0000001',address:'가상시 가상로 1',phone:'043-000-0000'}]};
 window.showModal=(h,onClose)=>{const o=document.createElement('div');o.className='modal-overlay';o.innerHTML='<div class="modal">'+h+'</div>';document.body.append(o);const close=()=>{if(!o.isConnected)return;o.remove();onClose&&onClose();};o.querySelectorAll('[data-close]').forEach(b=>b.onclick=close);return{close,el:o};};
 window.open_=async k=>{const c=document.getElementById('page-content');await __pages[k].render(c);await __pages[k].init();};
 window.until=async(f,label)=>{const end=Date.now()+8000;while(Date.now()<end){try{const v=f();if(v)return v;}catch(e){}await new Promise(r=>setTimeout(r,40));}throw Error('기다렸지만 나오지 않음: '+label+' | '+document.body.innerText.slice(0,600)+' | '+toasts.join(' / '));};
@@ -55,14 +53,6 @@ function runTriggers() {
     const [, schoolId, , deptId, , itemId] = doc.ref.path.split('/');
     syncSchoolItem.run(null, { params: { schoolId, deptId, itemId } }).catch(error => { console.error(error); app.exit(1); });
   }));
-}
-
-// 휴대폰 인증 앱 대신 번호를 계산해 넣는다.
-const phoneCode = p => codeAt(p.secret, Math.floor(Date.now() / STEP_MS));
-async function enroll(p, label) {
-  p.secret = await p.js(`return (await until(()=>document.getElementById('sn-secret'),'2단계 인증 설정')).textContent.replace(/\\s/g,'')`);
-  if (label) await p.shot(label);
-  await p.js(`if(!document.querySelector('#sn-qr svg'))throw Error('QR 그림이 없음');await fill('#sn-code','${phoneCode(p)}');await press('#sn-ask-ok');await until(()=>document.querySelectorAll('#sn-recovery b').length===8,'복구 코드');await press('#sn-ask-ok');await until(()=>!document.getElementById('sn-ask'),'설정 끝')`);
 }
 
 module.exports = function start(name, scenario) {
@@ -82,7 +72,7 @@ module.exports = function start(name, scenario) {
       const shot = async label => { if (process.env.SHOTS) { await new Promise(r => setTimeout(r, 200)); fs.writeFileSync(path.join(process.env.SHOTS, `${label}.png`), (await win.webContents.capturePage()).toPNG()); } };
       return { js, uid, win, shot };
     }
-    await scenario({ enroll, phoneCode, person, admin, clock, realFetch, project, runTriggers });
+    await scenario({ person, admin, clock, realFetch, project, runTriggers });
     const unexpected = errors.filter(e => !/status of 4\d\d|permission-denied|insufficient permissions/i.test(e));
     assert.deepEqual(unexpected, []);
     console.log(`${name} e2e passed`);

@@ -51,8 +51,7 @@ test('계정을 삭제하면 이름과 이메일이 어디에도 남지 않고 �
   await call('kim', 'requestJoin', { code, name: '김삭제' });
   await call('mid', 'reviewJoin', { uid: 'kim', approve: true });
   await call('mid', 'setManager', { uid: 'kim', isManager: true });
-  await call('kim', 'createInvite'); // 2단계 인증 정보도 생긴다
-  assert(await get('managerMfa/kim'));
+  await db.doc('managerMfa/kim').set({ secret: 'old' }); // 예전 2단계 인증이 남긴 자료도 지운다
 
   const before = await dump();
   assert(having(before, '김삭제').length >= 8);
@@ -82,10 +81,10 @@ test('방금 비밀번호를 확인한 본인만 지울 수 있다', async () =>
   assert.deepEqual(w.erased, ['lee']);
 });
 
-test('운영자는 2단계 인증을 해야 대신 지울 수 있고, 다른 사람은 지울 수 없다', async () => {
+test('운영자는 최근에 비밀번호를 확인해야 대신 지울 수 있고, 다른 사람은 지울 수 없다', async () => {
   await fill('kim', '김삭제'); await w.open('boss');
   for (const uid of ['lee', 'boss']) await rejects(call(uid, 'deleteUser', { uid: 'kim' }), 'permission-denied');
-  await rejects(raw('operator', 'deleteUser', { uid: 'kim' }), 'mfa-required');
+  await rejects(raw('operator', 'deleteUser', { uid: 'kim' }, { auth_time: w.sec() - 31 * 60 }), 'reauth-required');
   await db.doc('users/op2').set({ role: 'admin', active: true });
   for (const uid of ['operator', 'op2']) await rejects(call('operator', 'deleteUser', { uid }), 'permission-denied');
   await rejects(call('operator', 'deleteUser', { uid: 'nobody' }), 'not-found');
@@ -109,7 +108,7 @@ test('마지막 관리자는 넘겨준 뒤 지우고, 혼자 있던 학교는 �
   await raw('kim', 'deleteAccount');
   await rejects(raw('lee', 'requestJoin', { code, name: '이교사' }), 'invalid-code');
   // 남은 학교는 되찾기로 다시 열 수 있다
-  await raw('lee', 'applySchool', { ...HIGH, name: '이교사', recover: true });
+  await w.enter('lee', HIGH, '이교사');
 });
 
 test('가입을 기다리거나 학교를 신청한 사람도 지울 수 있다', async () => {
@@ -117,7 +116,7 @@ test('가입을 기다리거나 학교를 신청한 사람도 지울 수 있다'
   await w.open('boss');
   const { code } = await call('boss', 'createInvite');
   await raw('kim', 'requestJoin', { code, name: '김삭제' });
-  await raw('lee', 'applySchool', { ...HIGH, name: '이신청', recover: true });
+  await w.enter('lee', HIGH, '이신청');
   await raw('park', 'requestJoin', { code, name: '박거절' });
   await call('boss', 'reviewJoin', { uid: 'park', approve: false }); // 거절만 당한 사람의 이름도 관리 기록에 남는다
   for (const uid of ['kim', 'lee', 'park']) await raw(uid, 'deleteAccount');

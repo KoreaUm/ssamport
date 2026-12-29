@@ -2,14 +2,11 @@
 (function () {
   'use strict';
   // 서버(권한 규칙과 schoolApi)를 실제로 적용한 뒤에만 true로 바꾼다. false면 메뉴가 보이지 않는다.
-  const ENABLED = false;
+  const ENABLED = true;
 
   const auth = () => window.firebase.auth();
   const db = () => window.firebase.firestore();
   const url = () => window.__schoolApiUrl || `https://asia-northeast3-${window.__firebaseConfig.projectId}.cloudfunctions.net/schoolApi`;
-
-  // 2단계 인증을 마쳤다는 표시. 파일에 남기지 않고 앱을 켜 둔 동안만 기억한다.
-  let mfa = {};
 
   async function post(action, payload) {
     const user = auth().currentUser;
@@ -20,7 +17,7 @@
       res = await fetch(url(), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}` },
-        body: JSON.stringify({ ...payload, action, mfaToken: mfa.uid === user.uid ? mfa.token : '' })
+        body: JSON.stringify({ ...payload, action })
       });
     } catch (_) {
       throw new Error('서버에 연결하지 못했습니다. 인터넷 연결을 확인해 주세요.');
@@ -66,7 +63,6 @@
   }
 
   const esc = value => String(value).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-  const remember = result => { mfa = { uid: auth().currentUser.uid, token: result.mfaToken }; };
 
   // 창 하나를 띄우고, submit이 끝나면 그 결과를, 닫으면 false를 돌려준다.
   function ask(title, body, button, submit) {
@@ -84,48 +80,12 @@
     });
   }
 
-  const askCode = () => ask('2단계 인증', `<div class="settings-note mb-3">휴대폰 인증 앱에서 <b>쌤포트(Ssamport)</b>의 6자리 번호를 입력하세요. 30분 동안은 다시 묻지 않습니다.</div>
-      <div class="form-row"><label for="sn-code">인증 번호 또는 복구 코드</label><input class="input" id="sn-code" maxlength="14" autocomplete="one-time-code"></div>
-      <div class="settings-note mb-3">휴대폰과 복구 코드를 모두 잃었다면 다른 학교 관리자에게 <b>2단계 초기화</b>를 부탁하세요. 다른 관리자가 없다면 우리 학교 화면 아래의 <b>학교 관리 되찾기</b>를 이용하세요.</div>`, '확인', async () => {
-    const result = await post('mfaVerify', { code: document.getElementById('sn-code').value });
-    remember(result);
-    if (result.recoveryLeft !== undefined) window.toast(`복구 코드를 썼습니다. ${result.recoveryLeft}개 남았습니다. 휴대폰을 잃었다면 '휴대폰 바꾸기'로 새로 설정해 주세요.`, 'success', 8000);
-    return true;
-  });
-
-  async function setupMfa() {
-    const begin = await call('mfaBegin');
-    if (!begin) return false;
-    const qr = window.qrcode(0, 'M');
-    qr.addData(begin.uri);
-    qr.make();
-    const done = await ask('2단계 인증 설정', `<div class="settings-note mb-3">학교 관리자는 다른 선생님의 권한을 바꿀 수 있어, 비밀번호가 새어 나가도 안전하도록 휴대폰으로 한 번 더 확인합니다.</div>
-      <div class="mb-3"><b>1.</b> 휴대폰에 Google Authenticator나 Microsoft Authenticator를 설치합니다.</div>
-      <div class="mb-3"><b>2.</b> 인증 앱에서 아래 그림을 찍습니다.</div>
-      <div id="sn-qr" class="mb-3" style="width:190px;padding:8px;background:#fff;border-radius:8px" role="img" aria-label="인증 앱으로 찍는 QR 코드">${qr.createSvgTag({ cellSize: 4, margin: 0, scalable: true })}</div>
-      <div class="settings-note mb-3">찍을 수 없으면 이 키를 직접 입력하세요: <b id="sn-secret" style="overflow-wrap:anywhere">${esc(begin.secret.match(/.{1,4}/g).join(' '))}</b></div>
-      <div class="form-row"><label for="sn-code"><b>3.</b> 인증 앱에 나온 6자리 번호</label><input class="input" id="sn-code" maxlength="7" inputmode="numeric" autocomplete="one-time-code"></div>`, '확인', async () => {
-      const result = await post('mfaConfirm', { code: document.getElementById('sn-code').value });
-      remember(result);
-      return result;
-    });
-    if (!done) return false;
-    await ask('복구 코드를 적어 두세요', `<div class="mb-3">휴대폰을 잃어버렸을 때 인증 번호 대신 쓰는 코드입니다. 한 코드는 한 번만 쓸 수 있고, <b>이 창을 닫으면 다시 볼 수 없습니다.</b></div>
-      <div id="sn-recovery" class="mb-3" style="display:grid;grid-template-columns:1fr 1fr;gap:6px;font-size:16px;letter-spacing:.04em;user-select:text">${done.recovery.map(c => `<b>${esc(c)}</b>`).join('')}</div>
-      <div class="settings-note mb-3">종이에 적어 다른 사람이 볼 수 없는 곳에 두세요.</div>`, '적어 두었습니다', async () => true);
-    return true;
-  }
-
-  // 본인 확인이 더 필요하면 그 창을 띄운 뒤 이어서 처리한다. 취소하면 null을 돌려준다.
+  // 비밀번호 확인이 필요하면 그 창을 띄운 뒤 이어서 처리한다. 취소하면 null을 돌려준다.
   async function call(action, payload = {}) {
-    const steps = { 'reauth-required': askPassword, 'mfa-required': askCode, 'mfa-setup-required': setupMfa };
-    for (let i = 0; i < 6; i++) {
-      try { return await post(action, payload); } catch (error) {
-        if (!steps[error.code]) throw error;
-        if (!await steps[error.code]()) return null;
-      }
+    try { return await post(action, payload); } catch (error) {
+      if (error.code !== 'reauth-required') throw error;
+      return await askPassword() ? post(action, payload) : null;
     }
-    throw new Error('본인 확인을 마치지 못했습니다. 잠시 후 다시 시도해 주세요.');
   }
 
   // 계정 삭제: 늘 비밀번호를 다시 확인한다. 지웠으면 true, 취소하면 false.
@@ -155,11 +115,38 @@
       throw new Error(error.code === 'permission-denied' ? '권한이 바뀌었거나 이미 지워진 내용이라 저장하지 못했습니다.' : '저장하지 못했습니다. 잠시 후 다시 시도해 주세요.');
     }
   }
+  const POLICY = { privacy: 'https://school-2d277.web.app/privacy', terms: 'https://school-2d277.web.app/terms' };
+  // 부서실용 안내와 동의. 예전에 가입한 선생님도 학교를 열거나 들어갈 때 반드시 거친다.
+  // 안내 내용이 바뀌면 CONSENT_VERSION도 함께 바꾼다.
+  const CONSENT_VERSION = 1;
+  const CONTACT = 'limjh0321@gmail.com';
+  const consentHtml = id => `<div class="mb-3" style="margin-top:14px">
+      <details style="margin-bottom:8px"><summary style="cursor:pointer;font-weight:600">부서실에서 쓰는 개인정보 안내</summary><div class="settings-note" style="margin-top:8px;line-height:1.7">
+        <b>저장하는 정보</b> 이름, 이메일, 학교, 부서, 역할, 부서실에 적은 내용<br>
+        <b>쓰는 목적</b> 우리 학교 선생님인지 확인하고, 부서 업무를 함께 보기 위해서입니다.<br>
+        <b>볼 수 있는 사람</b> 이름·부서·역할은 같은 학교 선생님, 이메일은 학교 관리자, 부서 내용은 그 부서원과 교장·교감입니다.<br>
+        <b>보관 기간</b> 이메일은 학교에서 나가면 바로 지웁니다. 이름과 적은 내용은 학교가 이용을 마칠 때까지 남고, 계정을 삭제하면 이름을 지웁니다.<br>
+        <b>동의하지 않아도 됩니다.</b> 부서실만 쓸 수 없고 다른 기능은 그대로 쓸 수 있습니다.<br>
+        <button type="button" class="btn btn-secondary btn-sm" data-policy="privacy" style="margin-top:8px">개인정보처리방침</button> <button type="button" class="btn btn-secondary btn-sm" data-policy="terms" style="margin-top:8px">서비스 약관</button></div></details>
+      <label style="display:flex;gap:8px;align-items:flex-start;font-weight:500"><input type="checkbox" id="${id}" style="margin-top:3px"> <span>안내를 읽었고, 부서실에서 개인정보를 쓰는 것과 서비스 약관에 동의합니다. 학생 개인정보는 부서실에 적지 않겠습니다.</span></label><div class="settings-note" id="${id}-msg" role="alert" style="color:var(--danger)"></div></div>`;
+  function checkConsent(id) {
+    const box = document.getElementById(id);
+    document.getElementById(`${id}-msg`).textContent = box.checked ? '' : '안내를 확인하고 동의란에 표시해 주세요.';
+    if (!box.checked) box.focus();
+    return box.checked;
+  }
+
   window.schoolNet = {
     enabled: ENABLED,
     call,
     deleteAccount,
-    setupMfa,
+    consentHtml,
+    checkConsent,
+    contact: CONTACT,
+    openPolicy: key => window.api.openUrl(POLICY[key]),
+    // 언제 어떤 안내에 동의했는지 본인 계정에 남긴다. 계정을 삭제하면 함께 지워진다.
+    saveConsent: kind => db().doc(`users/${auth().currentUser.uid}/settings/consent`)
+      .set({ [kind]: { version: CONSENT_VERSION, at: window.firebase.firestore.FieldValue.serverTimestamp() } }, { merge: true }),
     user: () => auth().currentUser,
     async sendVerification() {
       auth().languageCode = 'ko';
@@ -218,7 +205,8 @@
     addCheck: (s, d, id, note) => write(() => dept(s, d).collection('checks').doc(id).set({ note, authorUid: auth().currentUser.uid, createdAt: stamp() })),
     remove: (s, d, kind, id) => write(() => dept(s, d).collection(kind).doc(id).delete()),
     applications: async () => list(await db().collection('schoolApplications').get()),
-    schools: async () => list(await db().collection('schools').get())
+    schools: async () => list(await db().collection('schools').get()),
+    schoolCodes: async () => list(await db().collection('schoolCodes').get())
   };
 
   // 권한이 끊긴 뒤 나머지 실시간 알림까지 멈추는 경우가 있어, 연결을 새로 맺어 지금 상태를 다시 받는다.

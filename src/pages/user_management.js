@@ -25,7 +25,7 @@ async function render(container) {
       <div class="page-header flex items-center justify-between gap-3 flex-wrap">
         <h1 class="page-header-title">회원 관리</h1>
         <div class="flex gap-2 flex-wrap">
-          ${window.schoolNet?.enabled ? '<button class="btn btn-secondary btn-sm" id="user-management-schools">학교 개설 관리</button>' : ''}
+          ${window.schoolNet?.enabled ? '<button class="btn btn-secondary btn-sm" id="user-management-schools">학교 코드 관리</button>' : ''}
           <button class="btn btn-secondary btn-sm" id="user-management-refresh">새로고침</button>
           <button class="btn btn-primary btn-sm" id="user-management-back">설정으로 돌아가기</button>
         </div>

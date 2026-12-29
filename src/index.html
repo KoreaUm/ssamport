@@ -11,7 +11,6 @@
 <script src="../node_modules/firebase/firebase-app-compat.js"></script>
 <script src="../node_modules/firebase/firebase-auth-compat.js"></script>
 <script src="../node_modules/firebase/firebase-firestore-compat.js"></script>
-<script src="../node_modules/qrcode-generator/dist/qrcode.js"></script>
 <script src="../node_modules/firebase/firebase-functions-compat.js"></script>
 <script src="firebase/config.js"></script>
 <script src="school_network.js"></script>
@@ -2222,6 +2221,18 @@
         '<label class="auth-label">이메일</label><input id="auth-email" class="input auth-input" type="email" value="' + safeEmail + '" placeholder="teacher@example.com">' +
         '<label class="auth-label">비밀번호</label><input id="auth-password" class="input auth-input" type="password" placeholder="비밀번호 입력">' +
       '</div>' +
+      (authScreenMode === "signup"
+        ? '<details class="auth-consent"><summary>개인정보 안내</summary>' +
+            '<p><b>저장하는 정보</b> 이메일, 비밀번호, 이름, 로그인 기록(시각, 기기 구분값, 접속 IP), 교사 이름·학교·시간표 같은 앱 설정</p>' +
+            '<p><b>쓰는 목적</b> 로그인과 계정 관리, 다른 PC에서도 같은 설정 사용</p>' +
+            '<p><b>보관 기간</b> 계정을 삭제할 때까지. 설정에서 직접 삭제할 수 있습니다.</p>' +
+            '<p><b>해외 처리</b> 이메일과 비밀번호, 접속 IP는 Google의 로그인 서비스(미국)에서 처리합니다.</p>' +
+            '<p><b>학생 자료</b> 학생 명단, 상담, 성적은 이 PC에 저장되고 쌤포트 서버로 보내지 않습니다. 외부 AI를 연결해 쓰면 요청에 필요한 내용이 그 회사로 전송됩니다.</p>' +
+            '<p><b>동의하지 않아도 됩니다.</b> 아래 ‘로그인 없이 시작하기’로 쓸 수 있고, 로그인이 필요한 기능만 빠집니다.</p>' +
+            '<button type="button" class="btn btn-secondary btn-sm" data-policy="privacy">개인정보처리방침</button> <button type="button" class="btn btn-secondary btn-sm" data-policy="terms">서비스 약관</button></details>' +
+          '<label class="auth-agree"><input type="checkbox" id="auth-agree"> <span>만 14세 이상이며, 개인정보 안내와 서비스 약관에 동의합니다.</span></label>' +
+          '<div class="auth-agree-msg" id="auth-agree-msg" role="alert"></div>'
+        : '') +
       '<div class="settings-actions auth-actions">' +
         '<button type="button" class="btn btn-primary" id="auth-submit-btn">' + (authScreenMode === "signup" ? '가입하고 시작하기' : '로그인') + '</button>' +
       '</div>' +
@@ -2268,6 +2279,10 @@
       });
     });
 
+    overlay.querySelectorAll("[data-policy]").forEach(function (button) {
+      button.addEventListener("click", function () { window.schoolNet.openPolicy(button.getAttribute("data-policy")); });
+    });
+
     var forgotButton = document.getElementById("auth-forgot-btn");
     if (forgotButton) forgotButton.onclick = function () {
       renderAuthOverlay("reset", "", document.getElementById("auth-email").value);
@@ -2290,18 +2305,28 @@
         var email = normalizeEmail(document.getElementById("auth-email").value);
         var password = document.getElementById("auth-password").value;
         var displayName = document.getElementById("auth-name") ? document.getElementById("auth-name").value.trim() : "";
+        // 적어 둔 내용이 지워지지 않도록 화면을 다시 그리지 않고 알린다.
+        if (authScreenMode === "signup" && !document.getElementById("auth-agree").checked) {
+          document.getElementById("auth-agree-msg").textContent = "안내를 확인하고 동의란에 표시해 주세요.";
+          document.getElementById("auth-agree").focus();
+          return;
+        }
         if (!email || !password) {
           renderAuthOverlay("form", "이메일과 비밀번호를 입력해 주세요.", email);
           return;
         }
         if (authScreenMode === "signup") {
+          signupName = displayName;
           firebaseAuth.createUserWithEmailAndPassword(email, password)
             .then(function (cred) {
-              return createOrUpdateUserProfile(cred.user, displayName);
+              return createOrUpdateUserProfile(cred.user, displayName).then(function () {
+                return window.schoolNet.saveConsent("signup").catch(function (error) { console.error("동의 기록 저장 실패", error); });
+              });
             })
             .catch(function (error) {
               renderAuthOverlay("form", parseFirebaseError(error, "회원가입에 실패했습니다."), email);
-            });
+            })
+            .then(function () { signupName = ""; });
         } else {
           firebaseAuth.signInWithEmailAndPassword(email, password).catch(function (error) {
             renderAuthOverlay("form", parseFirebaseError(error, "로그인에 실패했습니다."), email);
@@ -2339,7 +2364,20 @@
     }
   }
 
+  // 가입하면 로그인 감지와 가입 처리가 동시에 계정 정보를 만들려고 한다.
+  // 두 번 만들면 서버가 한쪽을 거절해 이름이 빠지므로, 같은 계정의 처리는 하나로 합친다.
+  var signupName = "";
+  var profileTask = null;
   function createOrUpdateUserProfile(user, displayName) {
+    if (profileTask && profileTask.uid === user.uid) return profileTask.promise;
+    var task = { uid: user.uid, promise: writeUserProfile(user, displayName || signupName) };
+    profileTask = task;
+    var done = function () { if (profileTask === task) profileTask = null; };
+    task.promise.then(done, done);
+    return task.promise;
+  }
+
+  function writeUserProfile(user, displayName) {
     ensureFirebase();
     var docRef = getUserDoc(user.uid);
     return docRef.get().then(function (snap) {
@@ -2893,7 +2931,7 @@
       currentPage = key;
       syncActiveTabs();
       var item = findMenuPage(key);
-      text("page-title", key === "dashboard" ? "대시보드" : (key === "user_management" ? "회원 관리" : (key === "feedback_admin" ? "피드백 관리" : (key === "school_admin" ? "학교 개설 관리" : (key === "grades" ? "성적관리" : (item ? item.label : ""))))));
+      text("page-title", key === "dashboard" ? "대시보드" : (key === "user_management" ? "회원 관리" : (key === "feedback_admin" ? "피드백 관리" : (key === "school_admin" ? "학교 코드 관리" : (key === "grades" ? "성적관리" : (item ? item.label : ""))))));
       setDashboardControls(key === "dashboard");
       var content = document.getElementById("page-content");
       content.oninput = null;

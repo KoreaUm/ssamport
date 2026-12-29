@@ -1073,6 +1073,24 @@ button, .btn, .rail-btn, .tab-btn, .tab-link, .seg, .modal-close, #page-tabs, #t
 .auth-input {
   height: 42px;
 }
+.auth-consent {
+  margin-top: 14px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text2);
+}
+.auth-consent summary { cursor: pointer; font-weight: 600; }
+.auth-consent p { margin: 6px 0; }
+.auth-agree {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  margin-top: 12px;
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+.auth-agree input { margin-top: 3px; }
+.auth-agree-msg { margin-top: 4px; font-size: 13px; color: var(--danger); }
 .auth-actions {
   margin-top: 18px;
   display: grid;

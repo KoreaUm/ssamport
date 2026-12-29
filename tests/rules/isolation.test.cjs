@@ -55,10 +55,13 @@ test('개인 설정의 학교 코드를 바꿔도 권한이 생기지 않는다'
   await no(db.collection(`${RESEARCH}/items`).get());
 });
 
-test('앱 운영자는 학교 이름과 개설 신청만 보고 부서 내용은 볼 수 없다', async () => {
+test('앱 운영자는 학교 이름, 학교 코드 목록, 되찾기 신청만 보고 부서 내용은 볼 수 없다', async () => {
   const db = w.as('operator');
   await yes(db.doc(HIGH).get());
   await yes(db.doc('schoolApplications/app1').get());
+  await yes(db.collection('schoolCodes').get());
+  await no(db.doc('schoolCodes/M10_9').set({ hash: 'x' }));
+  for (const uid of ['manager', 'stranger', 'member']) await no(w.as(uid).doc('schoolCodes/M10_9').get());
   for (const p of DOCS(HIGH).slice(1)) await no(db.doc(p).get());
   for (const p of LISTS(HIGH)) await no(db.collection(p).get());
   await no(db.doc(HIGH).update({ status: 'suspended' }));

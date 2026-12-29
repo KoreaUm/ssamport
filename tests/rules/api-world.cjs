@@ -4,7 +4,6 @@ const admin = require('firebase-admin');
 const fs = require('node:fs'), path = require('node:path');
 const { initializeTestEnvironment, assertFails, assertSucceeds } = require('@firebase/rules-unit-testing');
 const { createSchoolApi } = require('../../functions/school.js');
-const { codeAt, STEP_MS } = require('../../functions/mfa.js');
 if (!process.env.FIRESTORE_EMULATOR_HOST) throw new Error('에뮬레이터에서만 실행합니다. npm run test:rules');
 
 const HIGH = { eduCode: 'M10', schoolCode: '0000001' }, MIDDLE = { eduCode: 'M10', schoolCode: '0000002' };
@@ -18,7 +17,7 @@ async function createApiWorld(name) {
   const w = { db, env, clock: 0, handle: null };
   w.reset = async () => {
     await env.clearFirestore();
-    w.tokens = {}; w.secrets = {}; w.recovery = {}; w.erased = []; w.failDelete = false;
+    w.erased = []; w.failDelete = false;
     w.clock = Date.now();
     w.handle = createSchoolApi({ db, FieldValue: admin.firestore.FieldValue, Timestamp: admin.firestore.Timestamp, now: () => w.clock,
       deleteAuthUser: async uid => { if (w.failDelete) throw new Error('끊김'); w.erased.push(uid); },
@@ -29,32 +28,16 @@ async function createApiWorld(name) {
   };
   w.close = async () => { await env.cleanup(); await Promise.all(admin.apps.map(a => a.delete())); };
   w.sec = () => Math.floor(w.clock / 1000);
-  w.code = (uid, offset = 0) => codeAt(w.secrets[uid], Math.floor(w.clock / STEP_MS) + offset);
-  // 있는 그대로 부른다. 2단계 인증이 필요하면 그 오류가 그대로 나온다.
-  w.raw = (uid, action, body = {}, token = {}) =>
+  w.call = (uid, action, body = {}, token = {}) =>
     w.handle({ uid, email: `${uid}@example.test`, email_verified: true, auth_time: w.sec(), ...token }, { action, ...body });
-  w.enroll = async uid => {
-    const { secret } = await w.raw(uid, 'mfaBegin', { mfaToken: w.tokens[uid] });
-    w.secrets[uid] = secret;
-    const done = await w.raw(uid, 'mfaConfirm', { code: w.code(uid) });
-    w.tokens[uid] = done.mfaToken; w.recovery[uid] = done.recovery;
-  };
-  // 앱처럼, 2단계 인증을 요구받으면 설정하거나 번호를 입력하고 다시 부른다.
-  w.call = async (uid, action, body = {}, token = {}) => {
-    const go = () => w.raw(uid, action, { mfaToken: w.tokens[uid], ...body }, token);
-    try { return await go(); } catch (error) {
-      if (error.code === 'mfa-setup-required') await w.enroll(uid);
-      else if (error.code === 'mfa-required') w.tokens[uid] = (await w.raw(uid, 'mfaVerify', { code: w.code(uid) })).mfaToken;
-      else throw error;
-      return go();
-    }
-  };
+  w.raw = w.call;
   w.get = async p => (await db.doc(p).get()).data();
   w.as = uid => env.authenticatedContext(uid, { email_verified: true }).firestore();
   w.open = async (uid, school = HIGH) => {
-    await w.call(uid, 'applySchool', { ...school, name: '김교사' });
-    await w.call('operator', 'reviewSchool', { applicantUid: uid, approve: true });
+    await w.enter(uid, school, '김교사');
   };
+  // 운영자가 학교 코드를 발급하고 선생님이 넣는다. 이미 열린 학교면 되찾기 신청이 된다.
+  w.enter = async (uid, school, name) => w.call(uid, 'requestJoin', { code: (await w.call('operator', 'issueSchoolCode', school)).code, name });
   w.join = async (uid, manager = 'boss', deptId) => {
     const { code } = await w.call(manager, 'createInvite');
     await w.call(uid, 'requestJoin', { code, name: '이교사' });
