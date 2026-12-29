@@ -4,18 +4,19 @@
   const esc = value => String(value == null ? '' : value).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
   const byName = (a, b) => String(a.name).localeCompare(String(b.name), 'ko');
   let stops = [], detailStops = [], membership = null, members = [], requests = [], school = null, invite = null, managing = false;
-  let depts = [], deptModal = null, joinDept = {}, recoveries = [], myRecovery = null, logs = [], moreOpen = false;
+  let specials = [], depts = [], deptModal = null, joinDept = {}, recoveries = [], myRecovery = null, logs = [], moreOpen = false;
   const KINDS = { dept: '부서', grade: '학년 교무실', tf: '임시 모임' };
   const kindOrder = Object.keys(KINDS);
   const LOGS = { 'school-open': '학교를 열었습니다', 'school-active': '학교 사용을 다시 열었습니다', 'school-suspended': '학교 사용을 멈췄습니다', 'invite-create': '초대 코드를 만들었습니다', 'invite-revoke': '초대 코드를 막았습니다',
     'join-approve': '가입을 승인했습니다', 'join-reject': '가입을 거절했습니다', 'manager-add': '관리자로 지정했습니다', 'manager-remove': '관리자에서 해제했습니다', 'leader-add': '교장·교감으로 지정했습니다', 'leader-remove': '교장·교감에서 해제했습니다',
     'dept-create': '부서를 만들었습니다', 'dept-edit': '부서 이름이나 종류를 바꿨습니다', 'dept-archive': '부서를 보관했습니다', 'dept-reopen': '부서를 다시 열었습니다', 'dept-head': '부장으로 지정했습니다', 'dept-member': '계원으로 넣었습니다', 'dept-remove': '부서에서 뺐습니다',
     'member-remove': '학교에서 내보냈습니다', 'member-leave': '학교에서 나갔습니다', 'member-rename': '이름을 바꿨습니다', 'mfa-set': '2단계 인증을 설정했습니다', 'mfa-reset': '2단계 인증을 초기화했습니다',
+    'room-create': '특별실을 만들었습니다', 'room-edit': '특별실 설정을 바꿨습니다', 'room-archive': '특별실을 보관했습니다', 'room-reopen': '특별실을 다시 열었습니다',
     'recover-request': '학교 관리 되찾기를 신청했습니다', 'recover-reject': '관리 되찾기를 거절했습니다', 'recover-approve': '관리 되찾기를 승인했습니다' };
   const when = (t, time) => t ? t.toDate().toLocaleString('ko-KR', { month: 'long', day: 'numeric', ...(time ? { hour: 'numeric', minute: '2-digit' } : {}) }) : '';
 
   const root = () => document.getElementById('my-school');
-  function stopDetail() { detailStops.forEach(stop => stop()); detailStops = []; members = []; requests = []; depts = []; recoveries = []; myRecovery = null; logs = []; joinDept = {}; managing = false; if (deptModal) deptModal.close(); }
+  function stopDetail() { detailStops.forEach(stop => stop()); detailStops = []; members = []; requests = []; depts = []; specials = []; recoveries = []; myRecovery = null; logs = []; joinDept = {}; managing = false; if (deptModal) deptModal.close(); }
   function stopAll() { stops.forEach(stop => stop()); stops = []; stopDetail(); }
   // 다른 화면으로 나간 뒤에는 학교 자료를 계속 받지 않는다.
   const live = fn => value => { if (root()) fn(value); else stopAll(); };
@@ -158,6 +159,10 @@
       depts = next.sort((a, b) => kindOrder.indexOf(a.kind) - kindOrder.indexOf(b.kind) || byName(a, b));
       if (members.length) drawSchool();
     }), () => {}));
+    detailStops.push(net().watchSpecialRooms(m.schoolId, live(next => {
+      specials = next.sort(byName);
+      if (members.length) drawSchool();
+    }), () => {}));
     detailStops.push(net().watchMembers(m.schoolId, live(next => {
       members = next.sort(byName);
       const me = members.find(x => x.id === net().user().uid);
@@ -206,6 +211,13 @@
           can ? `<button class="btn btn-secondary btn-sm" data-dept="${esc(d.id)}">관리</button>` : '');
       }).join('') : `<div class="settings-note">${me.isManager ? '아직 부서가 없습니다. 아래에서 첫 부서를 만들어 주세요.' : '아직 만들어진 부서가 없습니다.'}</div>`)
       + (me.isManager ? '<div class="settings-actions"><button class="btn btn-primary" id="ms-new-dept">부서 만들기</button></div>' : ''));
+    if (me.isManager) {
+      part.rooms = card(`특별실 ${specials.filter(r => !r.archived).length}곳`, '과학실, 컴퓨터실처럼 예약해서 쓰는 곳을 만들면 선생님들이 부서실의 ‘특별실 예약’에서 예약합니다.',
+        (specials.length ? specials.map(r => row(`<b>${esc(r.name)}</b>${r.archived ? ' <span class="badge badge-warning">보관</span>' : ''}<div class="settings-note">${r.note ? `${esc(r.note)} · ` : ''}${Object.keys(net().slots).filter(k => r.slots.includes(k)).map(k => net().slots[k]).join(', ')}</div>`,
+          `<button class="btn btn-secondary btn-sm" data-place="${esc(r.id)}">고치기</button><button class="btn btn-secondary btn-sm" data-shelve="${esc(r.id)}">${r.archived ? '다시 열기' : '보관'}</button>`)).join('')
+          : '<div class="settings-note">아직 특별실이 없습니다.</div>')
+        + '<div class="settings-actions"><button class="btn btn-primary" id="ms-new-room">특별실 만들기</button></div>');
+    }
     part.members = card(`선생님 ${members.length}명`, me.isManager ? '전근·퇴직한 선생님은 바로 내보내 주세요. 다음 요청부터 학교 자료를 볼 수 없습니다.' : '우리 학교 네트워크에 들어온 선생님입니다.',
       members.map(m => row(`<b>${esc(m.name)}</b>${m.id === myUid ? ' <span class="settings-note">나</span>' : ''}${badge(m)}${deptTags(m)}`, (m.id === myUid ? '<button class="btn btn-secondary btn-sm" id="ms-rename">이름 바꾸기</button>' : '') + (me.isManager
         ? `<button class="btn btn-secondary btn-sm" data-leader="${esc(m.id)}">${m.isLeader ? '교장·교감 해제' : '교장·교감 지정'}</button>` + (m.id === myUid ? '' : `<button class="btn btn-secondary btn-sm" data-manager="${esc(m.id)}">${m.isManager ? '관리자 해제' : '관리자로 지정'}</button><button class="btn btn-danger btn-sm" data-remove="${esc(m.id)}">내보내기</button>`) : ''))).join(''));
@@ -224,7 +236,7 @@
       ['선생님 초대하기', requests.length ? '가입 신청이 왔습니다. 아는 이름인지 확인하고 승인해 주세요.' : invite ? '‘안내 문구 복사’를 눌러 교내 메신저로 보내세요. 선생님이 신청하면 아래 ‘가입 신청’에 나타납니다.' : '초대 코드를 만들어 교내 메신저로 보냅니다.'],
       ['부장 정하기', '부서의 ‘관리’를 눌러 선생님을 고르고 ‘부장으로 넣기’를 누릅니다. 부장은 공지를 쓰고 계원을 넣을 수 있습니다.']], now));
     const first = [['depts'], requests.length ? ['requests', 'invite', 'depts'] : ['invite', 'requests', 'depts'], ['depts', 'requests', 'members', 'invite'],
-      me.isManager ? ['second', 'requests', 'depts', 'members', 'invite'] : ['depts', 'members']][now];
+      me.isManager ? ['second', 'requests', 'depts', 'rooms', 'members', 'invite'] : ['depts', 'members']][now];
     const rest = Object.keys(part).filter(key => !first.includes(key) && key !== 'second');
     const html = alert + guide + first.map(key => part[key] || '').join('')
       + `<details id="ms-more"${moreOpen ? ' open' : ''}><summary style="cursor:pointer;padding:12px 4px;font-weight:600">더 보기</summary><div style="padding-top:8px">${rest.map(key => part[key]).join('')}</div></details>`;
@@ -246,6 +258,11 @@
     });
     on('refuse', (b, uid) => { if (window.confirm(`${nameOf(recoveries, uid)} 선생님의 관리 되찾기 신청을 거절할까요?`)) run(b, () => net().call('rejectRecovery', { uid }), '거절했습니다.'); });
     on('dept', (b, id) => openDeptModal(id));
+    on('place', (b, id) => openRoomForm(specials.find(r => r.id === id)));
+    on('shelve', (b, id) => {
+      const r = specials.find(x => x.id === id);
+      if (r.archived || window.confirm(`${r.name}을(를) 보관할까요?\n\n새 예약을 받지 않고 예약판에서 사라집니다. 언제든 다시 열 수 있습니다.`)) run(b, () => net().call('archiveSpecialRoom', { roomId: r.id, archived: !r.archived }), '변경했습니다.');
+    });
     root().querySelectorAll('[data-join-dept]').forEach(el => { el.onchange = () => { joinDept[el.dataset.joinDept] = el.value; }; });
     if (deptModal) drawDeptModal();
     const click = (id, fn) => { const el = document.getElementById(id); if (el) el.onclick = () => fn(el); };
@@ -258,6 +275,7 @@
     click('ms-rename', () => openRename(me.name));
     click('ms-room', () => window.navigateTo('dept_room'));
     click('ms-new-dept', () => openDeptForm(null));
+    click('ms-new-room', () => openRoomForm(null));
     click('ms-copy', b => run(b, async () => { await navigator.clipboard.writeText(`[${school.schoolName}] 쌤포트 초대 코드: ${invite.code}\n쌤포트에 로그인하고 ‘우리 학교’에서 이 코드를 넣어 주세요. ${new Date(invite.expiresAt).toLocaleDateString('ko-KR')}까지 쓸 수 있습니다.`); return true; }, '복사했습니다. 교내 메신저에 붙여 넣어 주세요.'));
   }
 
@@ -291,6 +309,27 @@
         if (result) modal.close();
         return result;
       }, d ? '저장했습니다.' : '부서를 만들었습니다.');
+    };
+  }
+
+  function openRoomForm(r) {
+    const picked = r ? r.slots : ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7', 'after'];
+    const modal = window.showModal(`
+      <div class="modal-header"><div class="modal-title">${r ? '특별실 고치기' : '특별실 만들기'}</div><button class="modal-close" data-close aria-label="닫기">×</button></div>
+      <form id="ms-room-form"><div class="modal-body" style="max-height:62vh;overflow:auto">
+        <div class="form-row"><label for="ms-room-name">이름</label><input class="input" id="ms-room-name" maxlength="30" placeholder="예: 과학실, 컴퓨터실 2" value="${esc(r ? r.name : '')}"></div>
+        <div class="form-row"><label for="ms-room-note">안내 (비워 둬도 됩니다)</label><input class="input" id="ms-room-note" maxlength="100" placeholder="예: 3층, 30명, 열쇠는 교무실" value="${esc(r ? r.note : '')}"></div>
+        <fieldset style="border:0;padding:0;margin:0"><legend style="margin-bottom:6px">예약할 수 있는 시간</legend><div class="flex flex-wrap gap-3">${Object.entries(net().slots).map(([k, label]) => `<label class="flex items-center gap-2"><input type="checkbox" name="ms-room-slot" value="${k}"${picked.includes(k) ? ' checked' : ''}> ${label}</label>`).join('')}</div></fieldset>
+        ${r ? '<div class="settings-note" style="margin-top:10px">시간을 빼도 이미 잡힌 예약은 남습니다.</div>' : ''}
+      </div><div class="modal-footer"><button type="button" class="btn btn-secondary" data-close>취소</button><button class="btn btn-primary" id="ms-room-save">${r ? '저장' : '만들기'}</button></div></form>`);
+    document.getElementById('ms-room-form').onsubmit = e => {
+      e.preventDefault();
+      run(document.getElementById('ms-room-save'), async () => {
+        const result = await net().call('saveSpecialRoom', { roomId: r ? r.id : '', name: document.getElementById('ms-room-name').value, note: document.getElementById('ms-room-note').value,
+          slots: [...document.querySelectorAll('[name="ms-room-slot"]:checked')].map(x => x.value) });
+        if (result) modal.close();
+        return result;
+      }, r ? '저장했습니다.' : '특별실을 만들었습니다.');
     };
   }
 

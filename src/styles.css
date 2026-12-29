@@ -3239,6 +3239,16 @@ input.todo-chk, input.todo-check { border-radius: 50%; }
 body:has(.modal-overlay) #topbar { -webkit-app-region: no-drag; }
 
 /* ── 부서실 ── */
+.dr-board { width: 100%; border-collapse: collapse; table-layout: fixed; min-width: 560px; }
+.dr-board th, .dr-board td { border: 1px solid var(--border); padding: 4px; text-align: center; vertical-align: middle; }
+.dr-board thead th { min-width: 110px; font-size: 14px; overflow-wrap: anywhere; }
+.dr-board th:first-child { width: 72px; min-width: 72px; font-size: 13px; color: var(--text2); }
+.dr-book { display: flex; flex-direction: column; justify-content: center; width: 100%; min-height: 42px; padding: 4px 6px; border: 0; border-radius: 8px; background: var(--hover-md); color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
+.dr-book span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dr-book.mine { background: var(--accent-l); color: var(--accent-d); }
+.dr-book.free { align-items: center; background: transparent; color: var(--text2); }
+.dr-book.free:hover, .dr-book.free:focus-visible { background: var(--hover-md); color: var(--accent-d); }
+.dr-none { color: var(--text3); }
 .dr-tabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 16px; }
 .dr-row { padding: 12px 0; border-top: 1px solid var(--border); }
 .dr-people { display: grid; grid-template-columns: 110px 1fr; }

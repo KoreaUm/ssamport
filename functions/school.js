@@ -14,6 +14,9 @@ const OPERATOR = '쌤포트 운영자';
 const RECOVER_WAIT_MS = 3 * 24 * 60 * 60 * 1000; // 지금 관리자가 알아차리고 거절할 시간
 const DEPT_KINDS = ['dept', 'grade', 'tf']; // 부서, 학년 교무실, 임시 모임
 const DEPT_LIMIT = 80;
+// 특별실에서 예약할 수 있는 시간. 순서가 화면에 보이는 순서다. 앱(pages/dept_room.js)의 이름표와 맞춘다.
+const ROOM_SLOTS = ['morning', 'p1', 'p2', 'p3', 'p4', 'lunch', 'p5', 'p6', 'p7', 'p8', 'p9', 'after', 'night'];
+const ROOM_LIMIT = 60;
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // 헷갈리는 I, O, 0, 1 제외 (32자)
 
 class SchoolError extends Error {
@@ -62,6 +65,7 @@ function createSchoolApi({ db, FieldValue, Timestamp, deleteAuthUser, lookupScho
   const privateRef = (id, uid) => schoolRef(id).collection('memberPrivate').doc(uid);
   const requestRef = (id, uid) => schoolRef(id).collection('joinRequests').doc(uid);
   const deptRef = (id, deptId) => schoolRef(id).collection('departments').doc(deptId);
+  const specialRoomRef = (id, roomId) => schoolRef(id).collection('specialRooms').doc(roomId);
   const inviteRef = id => schoolRef(id).collection('invites').doc('current');
   const schoolCodeRef = id => db.collection('schoolCodes').doc(id);
   const codeRef = hash => db.collection('inviteCodes').doc(hash);
@@ -505,6 +509,42 @@ function createSchoolApi({ db, FieldValue, Timestamp, deleteAuthUser, lookupScho
         if (!archived && all.some(d => d.id !== deptId && !d.data().archived && d.data().name === name)) fail('already-exists', '같은 이름의 부서가 있습니다. 이름을 먼저 바꿔 주세요.', 409);
         tx.update(dept.ref, { archived });
         audit(tx, schoolId, archived ? 'dept-archive' : 'dept-reopen', actor, { uid: '', name });
+        return {};
+      });
+    },
+
+    // roomId가 없으면 새로 만들고, 있으면 이름, 안내, 예약 시간을 바꾼다. 이미 잡힌 예약은 그대로 둔다.
+    async saveSpecialRoom(me, body) {
+      const name = cleanText(body.name, '특별실 이름', 2, 30), note = cleanText(body.note, '안내', 0, 100);
+      const slots = ROOM_SLOTS.filter(slot => Array.isArray(body.slots) && body.slots.includes(slot));
+      if (!slots.length) fail('invalid-argument', '예약할 수 있는 시간을 하나 이상 골라 주세요.');
+      const roomId = body.roomId ? cleanId(body.roomId, '특별실') : '';
+      return db.runTransaction(async tx => {
+        const { schoolId, actor } = await requireManager(tx, me);
+        const all = (await tx.get(schoolRef(schoolId).collection('specialRooms'))).docs;
+        if (roomId && !all.some(d => d.id === roomId)) fail('not-found', '특별실을 찾지 못했습니다.', 404);
+        if (all.some(d => d.id !== roomId && !d.data().archived && d.data().name === name)) fail('already-exists', '같은 이름의 특별실이 있습니다.', 409);
+        if (!roomId && all.length >= ROOM_LIMIT) fail('limit', `특별실은 보관한 것을 포함해 ${ROOM_LIMIT}개까지 만들 수 있습니다.`, 409);
+        const ref = roomId ? specialRoomRef(schoolId, roomId) : schoolRef(schoolId).collection('specialRooms').doc();
+        if (roomId) tx.update(ref, { name, note, slots });
+        else tx.set(ref, { name, note, slots, archived: false, createdAt: stamp() });
+        audit(tx, schoolId, roomId ? 'room-edit' : 'room-create', actor, { uid: '', name });
+        return { roomId: ref.id };
+      });
+    },
+
+    // 지우지 않고 보관한다. 새 예약은 받지 않고 지난 예약 기록은 남는다.
+    async archiveSpecialRoom(me, body) {
+      const roomId = cleanId(body.roomId, '특별실'), archived = body.archived === true;
+      return db.runTransaction(async tx => {
+        const { schoolId, actor } = await requireManager(tx, me);
+        const all = (await tx.get(schoolRef(schoolId).collection('specialRooms'))).docs;
+        const room = all.find(d => d.id === roomId);
+        if (!room) fail('not-found', '특별실을 찾지 못했습니다.', 404);
+        const name = room.data().name;
+        if (!archived && all.some(d => d.id !== roomId && !d.data().archived && d.data().name === name)) fail('already-exists', '같은 이름의 특별실이 있습니다. 이름을 먼저 바꿔 주세요.', 409);
+        tx.update(room.ref, { archived });
+        audit(tx, schoolId, archived ? 'room-archive' : 'room-reopen', actor, { uid: '', name });
         return {};
       });
     },

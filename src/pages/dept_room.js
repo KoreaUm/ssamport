@@ -5,7 +5,7 @@
   const byName = (a, b) => String(a.name).localeCompare(String(b.name), 'ko');
   const byDate = (a, b) => a.startDate.localeCompare(b.startDate) || a.title.localeCompare(b.title, 'ko');
   const STATUS = { planned: ['예정', 'badge-gray'], doing: ['진행 중', 'badge-accent'], done: ['완료', 'badge-success'] };
-  const KIND = { dept: 0, grade: 1, tf: 2 }, SCHOOL = '*school', ALL = '*all', LAST = 'dept_room_last';
+  const KIND = { dept: 0, grade: 1, tf: 2 }, SCHOOL = '*school', ALL = '*all', PLACES = '*places', LAST = 'dept_room_last';
 
   const ymd = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   const today = () => ymd(new Date());
@@ -25,8 +25,8 @@
 
   let stops = [], roomStops = [], itemStop = null, school, members, depts, room, from, items, notices, checks, shared, range = 'week', month, oldNotices = false;
   const root = () => document.getElementById('dept-room');
-  function stopRoom() { roomStops.forEach(s => s()); roomStops = []; if (itemStop) itemStop(); itemStop = null; items = []; notices = []; checks = []; shared = []; overview = {}; overviewRun++; from = ''; room = ''; }
-  function stopAll() { stops.forEach(s => s()); stops = []; stopRoom(); school = null; members = null; depts = null; }
+  function stopRoom() { roomStops.forEach(s => s()); roomStops = []; if (itemStop) itemStop(); itemStop = null; if (bookingStop) bookingStop(); bookingStop = null; bookings = []; bookedFrom = ''; items = []; notices = []; checks = []; shared = []; overview = {}; overviewRun++; from = ''; room = ''; }
+  function stopAll() { stops.forEach(s => s()); stops = []; stopRoom(); school = null; members = null; depts = null; places = []; }
   const live = fn => value => { if (root()) fn(value); else stopAll(); };
   const uid = () => net().user().uid;
   const me = () => (members || []).find(m => m.id === uid());
@@ -59,7 +59,7 @@
 
   async function init() {
     stopAll();
-    month = monthStart(today()); oldNotices = false;
+    month = monthStart(today()); oldNotices = false; day = today(); weekOf = '';
     const user = net().user(), id = user && user.uid;
     stops.push(window.firebase.auth().onAuthStateChanged(live(next => { if ((next && next.uid) !== id) init(); })));
     if (!user) return message('로그인이 필요합니다', '부서실은 학교에 가입한 선생님만 쓸 수 있습니다.');
@@ -73,13 +73,14 @@
   }
 
   let schoolStops = [];
-  function closeSchool() { schoolStops.forEach(s => s()); schoolStops = []; stopRoom(); school = null; members = null; depts = null; }
+  function closeSchool() { schoolStops.forEach(s => s()); schoolStops = []; stopRoom(); school = null; members = null; depts = null; places = []; }
   function openSchool(m) {
     school = m;
     const closed = live(() => { closeSchool(); message(esc(m.schoolName), '지금은 학교 자료를 볼 수 없습니다. 계속되면 학교 관리자에게 문의해 주세요.', true); });
     schoolStops = [
       net().watchSchool(m.schoolId, () => {}, closed),
       net().watchMembers(m.schoolId, live(x => { members = x.sort(byName); arrange(); }), closed),
+      net().watchSpecialRooms(m.schoolId, live(x => { places = x.sort(byName); if (room === PLACES) draw(); }), () => {}),
       net().watchDepartments(m.schoolId, live(x => { depts = x.sort((a, b) => KIND[a.kind] - KIND[b.kind] || byName(a, b)); arrange(); }), closed)
     ];
     stops.push(() => schoolStops.forEach(s => s()));
@@ -94,12 +95,13 @@
     if (!members || !depts || !me()) return;
     const list = rooms(), last = localStorage.getItem(LAST), leader = me().isLeader;
     if (room === ALL && leader) { if (openIds() !== overviewIds) loadOverview(); return draw(); }
+    if (room === PLACES) return draw();
     if (room === SCHOOL || list.some(d => d.id === room)) {
       // 같은 방에 있어도 부서원 여부가 바뀌면 '확인 필요' 구독이 달라지므로 다시 연다.
       if (room !== SCHOOL && !!role() !== checksOn) return enter(room);
       return draw();
     }
-    enter(list.some(d => d.id === last) ? last : leader ? ALL : (list[0] || { id: SCHOOL }).id);
+    enter(last === PLACES || list.some(d => d.id === last) ? last : leader ? ALL : (list[0] || { id: SCHOOL }).id);
   }
 
   // ── 교장·교감 모아보기 ──
@@ -141,6 +143,82 @@
     }).join('') || '<div class="settings-note">아직 만들어진 부서가 없습니다.</div>'}</div>`;
   }
 
+  // ── 특별실 예약 ──
+  let places = [], bookings = [], day = '', weekOf = '', bookedFrom = '', bookingStop = null;
+  const WEEKDAY = ['일', '월', '화', '수', '목', '금', '토'];
+  const weekday = d => WEEKDAY[new Date(`${d}T12:00:00`).getDay()];
+  const slotName = k => net().slots[k] || k;
+  const slotOrder = k => Object.keys(net().slots).indexOf(k);
+  const placeName = id => (places.find(p => p.id === id) || {}).name || '없어진 특별실';
+  const isGone = id => !(members || []).some(m => m.id === id);
+  const canCancel = b => b.uid === uid() || !!me().isManager || isGone(b.uid);
+  // 오늘 이후의 예약은 늘 받고, 지난 주를 볼 때만 그만큼 더 받는다.
+  function loadBookings(error) {
+    const need = [monday(day), today()].sort()[0];
+    if (bookedFrom && bookedFrom <= need) return;
+    bookedFrom = need;
+    const old = bookingStop;
+    bookingStop = net().watchReservations(school.schoolId, need, live(x => { if (room === PLACES) { bookings = x; draw(); } }), error || (() => {}));
+    if (old) old();
+  }
+
+  function cell(p, date, slot) {
+    const b = bookings.find(x => x.roomId === p.id && x.date === date && x.slot === slot);
+    if (b) return `<button class="dr-book${b.uid === uid() ? ' mine' : ''}" data-booking="${esc(b.id)}" title="${esc(`${nameOf(b.uid)} · ${b.purpose}`)}"><b>${esc(nameOf(b.uid))}</b><span>${esc(b.purpose)}</span></button>`;
+    if (!p.slots.includes(slot) || date < today()) return '<span class="dr-none">–</span>';
+    return `<button class="dr-book free" data-free="${esc(`${p.id}|${date}|${slot}`)}" aria-label="${esc(`${p.name} ${short(date)} ${slotName(slot)} 예약`)}">예약</button>`;
+  }
+  // 하루 보기는 가로가 특별실, 한 주 보기는 가로가 요일이다.
+  function bookingCards() {
+    const open = places.filter(p => !p.archived);
+    if (!open.length) return card('특별실 예약', '', `<div class="settings-note">${me().isManager ? '아직 특별실이 없습니다. ‘우리 학교’에서 특별실을 만들어 주세요.' : '아직 특별실이 없습니다. 학교 관리자에게 만들어 달라고 해 주세요.'}</div>${me().isManager ? '<div class="settings-actions"><button class="btn btn-primary" id="dr-places">특별실 만들러 가기</button></div>' : ''}`);
+    const one = open.find(p => p.id === weekOf);
+    const start = monday(day), week = [0, 1, 2, 3, 4, 5, 6].map(n => plus(start, n)).filter((d, n) => n < 5 || d === day || bookings.some(b => b.date === d && one && b.roomId === one.id));
+    const cols = one ? week.map(d => ({ p: one, date: d, head: `${weekday(d)} ${short(d)}` })) : open.map(p => ({ p, date: day, head: esc(p.name), note: p.note }));
+    // 시간 설정에서 뺀 칸이라도 이미 잡힌 예약은 보여 줘야 취소할 수 있다.
+    const slots = [...new Set(cols.flatMap(c => [...c.p.slots, ...bookings.filter(b => b.roomId === c.p.id && b.date === c.date).map(b => b.slot)]))].sort((a, b) => slotOrder(a) - slotOrder(b));
+    const table = `<div style="overflow-x:auto"><table class="dr-board"><thead><tr><th scope="col">시간</th>${cols.map(c => `<th scope="col">${c.head}${c.note ? `<div class="settings-note">${esc(c.note)}</div>` : ''}</th>`).join('')}</tr></thead>
+      <tbody>${slots.map(s => `<tr><th scope="row">${slotName(s)}</th>${cols.map(c => `<td>${cell(c.p, c.date, s)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+    const step = one ? 7 : 1;
+    const board = card('특별실 예약', `<select class="input" id="dr-view" aria-label="보기" style="width:auto;min-height:34px"><option value="">하루 · 모든 특별실</option>${open.map(p => `<option value="${esc(p.id)}"${one && p.id === one.id ? ' selected' : ''}>한 주 · ${esc(p.name)}</option>`).join('')}</select>
+      <button class="btn btn-secondary btn-sm" data-shift="${-step}" aria-label="${one ? '이전 주' : '이전 날'}">‹</button><input class="input" type="date" id="dr-date" value="${day}" aria-label="날짜" style="width:auto;min-height:34px"><button class="btn btn-secondary btn-sm" data-shift="${step}" aria-label="${one ? '다음 주' : '다음 날'}">›</button><button class="btn btn-secondary btn-sm" id="dr-today">오늘</button>`,
+      `<div class="settings-note mb-3">${one ? `${short(week[0])}~${short(week[week.length - 1])}${one.note ? ` · ${esc(one.note)}` : ''}` : `${short(day)} (${weekday(day)})`} · 빈 칸의 ‘예약’을 누르세요. 예약한 칸을 누르면 내용을 보고 취소할 수 있습니다.</div>${table}`);
+    const mine = bookings.filter(b => b.uid === uid() && b.date >= today()).sort((a, b) => a.date.localeCompare(b.date) || slotOrder(a.slot) - slotOrder(b.slot));
+    return board + card(`내 예약 ${mine.length}건`, '', mine.map(b => `<div class="dr-row flex items-center justify-between gap-3 flex-wrap"><div><b>${esc(placeName(b.roomId))}</b> ${short(b.date)} (${weekday(b.date)}) ${slotName(b.slot)}<div class="settings-note">${esc(b.purpose)}</div></div><button class="btn btn-secondary btn-sm" data-cancel="${esc(b.id)}">예약 취소</button></div>`).join('') || '<div class="settings-note">앞으로 잡아 둔 예약이 없습니다.</div>');
+  }
+
+  async function cancelBooking(id, button) {
+    const b = bookings.find(x => x.id === id);
+    if (!b || !window.confirm(`${placeName(b.roomId)} ${short(b.date)} ${slotName(b.slot)} 예약을 취소할까요?${b.uid === uid() ? '' : `\n\n${nameOf(b.uid)} 선생님의 예약입니다.`}`)) return false;
+    return run(button, () => net().cancelReservation(school.schoolId, id), '예약을 취소했습니다.');
+  }
+
+  function reserveForm(key) {
+    const [roomId, date, slot] = key.split('|'), p = places.find(x => x.id === roomId), schoolId = school.schoolId;
+    const taken = new Set(bookings.filter(b => b.roomId === roomId && b.date === date).map(b => b.slot));
+    const free = Object.keys(net().slots).filter(k => p.slots.includes(k) && !taken.has(k));
+    const modal = window.showModal(modalHtml(`${esc(p.name)} 예약`, `<div class="mb-3"><b>${short(date)} (${weekday(date)})</b>${p.note ? `<div class="settings-note">${esc(p.note)}</div>` : ''}</div>
+      <fieldset style="border:0;padding:0;margin:0 0 12px"><legend style="margin-bottom:6px">시간 (여러 개 고를 수 있습니다)</legend><div class="flex flex-wrap gap-3">${free.map(k => `<label class="flex items-center gap-2"><input type="checkbox" name="dr-slot" value="${k}"${k === slot ? ' checked' : ''}> ${slotName(k)}</label>`).join('')}</div></fieldset>`
+      + field('dr-purpose', '사용 목적 (같은 학교 선생님에게 보임)', '<input class="input" id="dr-purpose" maxlength="100" placeholder="예: 2학년 3반 과학 실험">'),
+    '<button type="button" class="btn btn-secondary" data-close>취소</button><button class="btn btn-primary" id="dr-save">예약하기</button>'));
+    document.getElementById('dr-form').onsubmit = async e => {
+      e.preventDefault();
+      const slots = [...document.querySelectorAll('[name="dr-slot"]:checked')].map(x => x.value), purpose = val('dr-purpose');
+      if (!slots.length) { window.toast('시간을 골라 주세요.', 'error'); return; }
+      if (!purpose) { window.toast('사용 목적을 적어 주세요.', 'error'); return; }
+      if (confirmStudent(purpose) && await run(document.getElementById('dr-save'), () => net().reserve(schoolId, roomId, date, slots, purpose), '예약했습니다.')) modal.close();
+    };
+  }
+
+  function bookingView(id) {
+    const b = bookings.find(x => x.id === id);
+    if (!b) return;
+    const modal = window.showModal(modalHtml(esc(placeName(b.roomId)), `<div class="mb-3"><b>${short(b.date)} (${weekday(b.date)}) ${slotName(b.slot)}</b></div><div class="settings-note mb-3">예약한 사람 ${esc(nameOf(b.uid))}</div><div style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(b.purpose)}</div>`,
+      `<button type="button" class="btn btn-secondary" data-close>닫기</button>${canCancel(b) ? '<button type="button" class="btn btn-danger" id="dr-unbook">예약 취소</button>' : ''}`));
+    const un = document.getElementById('dr-unbook');
+    if (un) un.onclick = async () => { if (await cancelBooking(id, un)) modal.close(); };
+  }
+
   let checksOn = false;
   function enter(id) {
     stopRoom();
@@ -149,6 +227,7 @@
     localStorage.setItem(LAST, id);
     const gone = live(() => { if (room === id) { stopRoom(); room = ''; setTimeout(() => { if (root() && members && !room) arrange(); }, 800); } });
     if (id === ALL) { loadOverview(); return; }
+    if (id === PLACES) { loadBookings(gone); draw(); return; }
     if (id !== SCHOOL) {
       roomStops.push(net().watchNotices(school.schoolId, id, live(x => { notices = x; draw(); }), gone));
       if (role()) { checksOn = true; roomStops.push(net().watchChecks(school.schoolId, id, live(x => { checks = x; draw(); }), gone)); }
@@ -170,8 +249,9 @@
   function draw() {
     if (!root() || !members || !depts || !room) return;
     const list = rooms(), d = dept();
-    const tabs = `<div class="dr-tabs" role="tablist">${me() && me().isLeader ? `<button role="tab" aria-selected="${room === ALL}" class="btn btn-sm ${room === ALL ? 'btn-primary' : 'btn-secondary'}" data-room="${ALL}">모든 부서</button>` : ''}${list.map(x => `<button role="tab" aria-selected="${x.id === room}" class="btn btn-sm ${x.id === room ? 'btn-primary' : 'btn-secondary'}" data-room="${esc(x.id)}">${esc(x.name)}${x.archived ? ' (보관)' : ''}</button>`).join('')}<button role="tab" aria-selected="${room === SCHOOL}" class="btn btn-sm ${room === SCHOOL ? 'btn-primary' : 'btn-secondary'}" data-room="${SCHOOL}">학교 전체 일정</button></div>`;
+    const tabs = `<div class="dr-tabs" role="tablist">${me() && me().isLeader ? `<button role="tab" aria-selected="${room === ALL}" class="btn btn-sm ${room === ALL ? 'btn-primary' : 'btn-secondary'}" data-room="${ALL}">모든 부서</button>` : ''}${list.map(x => `<button role="tab" aria-selected="${x.id === room}" class="btn btn-sm ${x.id === room ? 'btn-primary' : 'btn-secondary'}" data-room="${esc(x.id)}">${esc(x.name)}${x.archived ? ' (보관)' : ''}</button>`).join('')}<button role="tab" aria-selected="${room === SCHOOL}" class="btn btn-sm ${room === SCHOOL ? 'btn-primary' : 'btn-secondary'}" data-room="${SCHOOL}">학교 전체 일정</button><button role="tab" aria-selected="${room === PLACES}" class="btn btn-sm ${room === PLACES ? 'btn-primary' : 'btn-secondary'}" data-room="${PLACES}">특별실 예약</button></div>`;
     if (room === ALL) root().innerHTML = tabs + overviewCards();
+    else if (room === PLACES) root().innerHTML = tabs + bookingCards();
     else if (room === SCHOOL) {
       root().innerHTML = tabs + (list.length ? '' : '<div class="settings-note mb-3">아직 들어간 부서가 없습니다. 학교 관리자나 부장 선생님께 부서에 넣어 달라고 해 주세요.</div>') + calendar();
     } else {
@@ -238,7 +318,17 @@
     on('more', moreView);
     on('notice', id => noticeForm(notices.find(n => n.id === id)));
     on('checked', (id, b) => run(b, () => net().remove(school.schoolId, room, 'checks', id), '확인 표시를 지웠습니다.'));
+    on('free', reserveForm);
+    on('booking', bookingView);
+    on('cancel', cancelBooking);
+    const show = next => { if (next) { day = next; loadBookings(); } draw(); };
+    on('shift', n => show(plus(day, Number(n))));
+    const date = document.getElementById('dr-date'), view = document.getElementById('dr-view');
+    if (date) date.onchange = () => show(date.value);
+    if (view) view.onchange = () => { weekOf = view.value; draw(); };
     const click = (id, fn) => { const el = document.getElementById(id); if (el) el.onclick = fn; };
+    click('dr-today', () => show(today()));
+    click('dr-places', () => window.navigateTo('my_school'));
     click('dr-reload', loadOverview);
     click('dr-old', () => { oldNotices = !oldNotices; draw(); });
     click('dr-notice', () => noticeForm(null));

@@ -118,13 +118,13 @@
   const POLICY = { privacy: 'https://school-2d277.web.app/privacy', terms: 'https://school-2d277.web.app/terms' };
   // 부서실용 안내와 동의. 예전에 가입한 선생님도 학교를 열거나 들어갈 때 반드시 거친다.
   // 안내 내용이 바뀌면 CONSENT_VERSION도 함께 바꾼다.
-  const CONSENT_VERSION = 1;
+  const CONSENT_VERSION = { signup: 1, school: 2 };
   const CONTACT = 'limjh0321@gmail.com';
   const consentHtml = id => `<div class="mb-3" style="margin-top:14px">
       <details style="margin-bottom:8px"><summary style="cursor:pointer;font-weight:600">부서실에서 쓰는 개인정보 안내</summary><div class="settings-note" style="margin-top:8px;line-height:1.7">
         <b>저장하는 정보</b> 이름, 이메일, 학교, 부서, 역할, 부서실에 적은 내용<br>
         <b>쓰는 목적</b> 우리 학교 선생님인지 확인하고, 부서 업무를 함께 보기 위해서입니다.<br>
-        <b>볼 수 있는 사람</b> 이름·부서·역할은 같은 학교 선생님, 이메일은 학교 관리자, 부서 내용은 그 부서원과 교장·교감입니다.<br>
+        <b>볼 수 있는 사람</b> 이름·부서·역할은 같은 학교 선생님, 이메일은 학교 관리자, 부서 내용은 그 부서원과 교장·교감, 특별실 예약은 같은 학교 선생님입니다.<br>
         <b>보관 기간</b> 이메일은 학교에서 나가면 바로 지웁니다. 이름과 적은 내용은 학교가 이용을 마칠 때까지 남고, 계정을 삭제하면 이름을 지웁니다.<br>
         <b>동의하지 않아도 됩니다.</b> 부서실만 쓸 수 없고 다른 기능은 그대로 쓸 수 있습니다.<br>
         <button type="button" class="btn btn-secondary btn-sm" data-policy="privacy" style="margin-top:8px">개인정보처리방침</button> <button type="button" class="btn btn-secondary btn-sm" data-policy="terms" style="margin-top:8px">서비스 약관</button></div></details>
@@ -136,7 +136,11 @@
     return box.checked;
   }
 
+  // 특별실 예약 시간의 이름. 순서가 화면에 보이는 순서다. 서버(functions/school.js)의 ROOM_SLOTS와 맞춘다.
+  const SLOTS = { morning: '아침', p1: '1교시', p2: '2교시', p3: '3교시', p4: '4교시', lunch: '점심', p5: '5교시', p6: '6교시', p7: '7교시', p8: '8교시', p9: '9교시', after: '방과후', night: '야간' };
+
   window.schoolNet = {
+    slots: SLOTS,
     enabled: ENABLED,
     call,
     deleteAccount,
@@ -146,7 +150,7 @@
     openPolicy: key => window.api.openUrl(POLICY[key]),
     // 언제 어떤 안내에 동의했는지 본인 계정에 남긴다. 계정을 삭제하면 함께 지워진다.
     saveConsent: kind => db().doc(`users/${auth().currentUser.uid}/settings/consent`)
-      .set({ [kind]: { version: CONSENT_VERSION, at: window.firebase.firestore.FieldValue.serverTimestamp() } }, { merge: true }),
+      .set({ [kind]: { version: CONSENT_VERSION[kind], at: window.firebase.firestore.FieldValue.serverTimestamp() } }, { merge: true }),
     user: () => auth().currentUser,
     async sendVerification() {
       auth().languageCode = 'ko';
@@ -188,6 +192,22 @@
       return () => stops.forEach(stop => stop());
     },
     watchShared: (s, from, next, error) => db().collection(`schools/${s}/sharedEvents`).where('endDate', '>=', from).onSnapshot(x => next(list(x)), error),
+    // ── 특별실 예약 ──
+    watchSpecialRooms: (s, next, error) => db().collection(`schools/${s}/specialRooms`).onSnapshot(x => next(list(x)), error),
+    watchReservations: (s, from, next, error) => db().collection(`schools/${s}/reservations`).where('date', '>=', from).onSnapshot(x => next(list(x)), error),
+    // 여러 시간을 한 번에 잡는다. 하나라도 이미 잡혀 있으면 모두 저장되지 않는다.
+    async reserve(s, roomId, date, slots, purpose) {
+      try {
+        return await write(() => {
+          const batch = db().batch(), uid = auth().currentUser.uid;
+          slots.forEach(slot => batch.set(db().doc(`schools/${s}/reservations/${roomId}_${date}_${slot}`), { roomId, date, slot, purpose, uid, createdAt: stamp() }));
+          return batch.commit();
+        });
+      } catch (error) {
+        throw navigator.onLine === false ? error : new Error('예약하지 못했습니다. 그 사이 다른 선생님이 예약했거나 특별실 설정이 바뀌었을 수 있으니 예약판을 확인해 주세요.');
+      }
+    },
+    cancelReservation: (s, id) => write(() => db().doc(`schools/${s}/reservations/${id}`).delete()),
     saveNotice(s, d, id, data) {
       const ref = dept(s, d).collection('notices');
       return write(() => id ? ref.doc(id).update({ ...data, updatedAt: stamp() }) : ref.add({ ...data, authorUid: auth().currentUser.uid, createdAt: stamp(), updatedAt: stamp() }));

@@ -214,6 +214,39 @@ service cloud.firestore {
         allow write: if false;
       }
 
+      // 특별실은 학교 관리자가 서버 함수로만 만든다.
+      match /specialRooms/{roomId} {
+        allow read: if isMember();
+        allow write: if false;
+      }
+
+      // 특별실 예약. 문서 이름이 '특별실_날짜_시간'이라 같은 칸은 한 번만 만들 수 있고,
+      // 고치기를 막아 두었으므로 남의 예약을 덮어쓸 수 없다.
+      match /reservations/{reservationId} {
+        function room() {
+          return get(/databases/$(database)/documents/schools/$(s)/specialRooms/$(request.resource.data.roomId)).data;
+        }
+
+        // 학교를 떠난 선생님이 잡아 둔 칸은 누구나 비울 수 있다.
+        function ownerGone() {
+          return get(/databases/$(database)/documents/schools/$(s)/members/$(resource.data.uid)).data.status != 'active';
+        }
+
+        allow read: if isMember();
+        allow create: if isMember() &&
+          request.resource.data.keys().hasOnly(['roomId', 'date', 'slot', 'purpose', 'uid', 'createdAt']) &&
+          request.resource.data.keys().hasAll(['roomId', 'date', 'slot', 'purpose', 'uid', 'createdAt']) &&
+          request.resource.data.roomId is string && day(request.resource.data.date) &&
+          request.resource.data.slot is string &&
+          reservationId == request.resource.data.roomId + '_' + request.resource.data.date + '_' + request.resource.data.slot &&
+          room().archived == false && request.resource.data.slot in room().slots &&
+          text(request.resource.data.purpose, 1, 100) &&
+          request.resource.data.uid == request.auth.uid &&
+          request.resource.data.createdAt == request.time;
+        allow update: if false;
+        allow delete: if isMember() && (resource.data.uid == request.auth.uid || me().isManager == true || ownerGone());
+      }
+
       match /departments/{d} {
         // 부서 문서에는 이름처럼 학교 전체가 봐도 되는 것만 담는다.
         allow read: if isMember();

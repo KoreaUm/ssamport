@@ -56,6 +56,24 @@ require('./school-harness.cjs')('dept room', async ({ person, admin, runTriggers
   await head.js(`[...document.querySelectorAll('.dr-people [data-item]')].find(b=>b.innerText.includes('학교 설명회')).click();await press('#dr-shared');await press('#dr-save')`);
   await member.js(`await until(()=>!document.body.innerText.includes('학교 설명회'),'공개 취소')`);
   await leader.js(`await press('[data-room="student"]');await see('적어 둔 업무가 없습니다');await press('[data-room="*all"]');await see('지난 학기 보고서')`);
+  // 특별실: 관리자가 '우리 학교'에서 만들고, 누구나 예약하며, 같은 칸은 두 번 잡히지 않는다
+  await db.doc(`${S}/members/${head.uid}`).update({ isManager: true });
+  await head.js(`await open_('my_school');await press('#ms-new-room');await fill('#ms-room-name','과학실');await fill('#ms-room-note','3층');await press('#ms-room-save');await see('특별실 1곳');await see('1교시, 2교시, 3교시, 4교시, 5교시, 6교시, 7교시, 방과후')`);
+  await head.shot('16-room-admin');
+  await head.js(`await open_('dept_room');await press('[data-room="*places"]');await until(()=>document.querySelector('[data-free]'),'예약판')`);
+  await member.js(`await press('[data-room="*places"]');await press('[data-free$="|p2"]');await press('[name="dr-slot"][value="p3"]');await fill('#dr-purpose','<b>과학 실험</b>');await press('#dr-save');await see('내 예약 2건')`);
+  await head.js(`await see('<b>과학 실험</b>');await see('이계원');if(document.querySelector('[data-free$="|p2"]'))throw Error('잡힌 칸에 예약 단추')`);
+  const booked = (await db.collection(`${S}/reservations`).get()).docs[0].data();
+  await head.js(`await schoolNet.reserve('M10_0000009','${booked.roomId}','${booked.date}',['p1','p2'],'겹치기').then(()=>{throw Error('중복 예약이 됨')},e=>{if(!/예약하지 못했습니다/.test(e.message))throw e})`);
+  assert.equal((await db.collection(`${S}/reservations`).get()).size, 2, '겹치는 시간이 하나라도 있으면 모두 저장되지 않아야 함');
+  await member.shot('17-room-booking');
+  await member.js(`await fill('#dr-view','${booked.roomId}');document.getElementById('dr-view').onchange();await see('한 주 · 과학실');await see('<b>과학 실험</b>')`);
+  await member.shot('18-room-week');
+  await member.js(`await press('[data-cancel]');await see('내 예약 1건')`);
+  // 관리자는 남의 예약도 취소할 수 있다
+  await head.js(`await press('[data-booking]');await press('#dr-unbook');await until(()=>!document.body.innerText.includes('과학 실험'),'관리자 취소')`);
+  await member.js(`await see('내 예약 0건');await press('[data-room="student"]')`);
+  await head.js(`await press('[data-room="research"]')`);
   // 교장·교감에서 해제되면 열려 있던 모아보기가 바로 닫힌다
   await db.doc(`${S}/members/${leader.uid}`).update({ isLeader: false });
   await leader.js(`await until(()=>!document.querySelector('[data-room="*all"]')&&!document.body.innerText.includes('지난 학기 보고서'),'모아보기 닫힘')`);

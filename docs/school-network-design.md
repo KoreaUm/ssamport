@@ -27,6 +27,9 @@
 | 부서 일정·업무 수정·삭제 | 본인이 쓴 것, 본인 담당 | O | X | X | X |
 | `확인 필요` 달기·보기 | O | O (해제 가능) | X | X | X |
 | 일정을 학교 전체에 공개 | X | O | X | X | X |
+| 특별실 예약, 내 예약 취소 | O | O | O | O | X |
+| 남의 특별실 예약 취소 (떠난 선생님의 예약은 누구나) | X | X | X | O | X |
+| 특별실 만들기·고치기·보관 | X | X | X | O | X |
 | 부서원 추가·제외 | X | 자기 부서 | X | O | X |
 | 부서 생성, 부장·교장·교감 지정 | X | X | X | O | X |
 | 가입 승인, 소속 해제 | X | X | X | O | X |
@@ -83,6 +86,8 @@ schools/{schoolId}                    이름, 상태(active/suspended)
     notices/{id}                      제목, 내용, 게시 종료일
     items/{id}                        업무 겸 일정
     checks/{itemId}                   '확인 필요' 표시
+  specialRooms/{roomId}               특별실 이름, 안내, 예약할 수 있는 시간, 보관 여부
+  reservations/{roomId_날짜_시간}      예약 (사용 목적, 예약한 사람). 문서 이름으로 중복 예약을 막음
   sharedEvents/{deptId_itemId}        학교 전체에 공개한 일정의 사본
   auditLogs/{id}                      권한 변경 기록
 ```
@@ -100,7 +105,7 @@ schools/{schoolId}                    이름, 상태(active/suspended)
 
 ## 5. 서버 권한 규칙
 
-앱이 직접 쓸 수 있는 것은 부서 공지, 업무, `확인 필요`뿐이다. 소속·역할·초대·기록은 서버 함수만 쓴다.
+앱이 직접 쓸 수 있는 것은 부서 공지, 업무, `확인 필요`, 특별실 예약뿐이다. 소속·역할·초대·기록은 서버 함수만 쓴다.
 
 규칙은 [firebase-firestore.rules](../firebase-firestore.rules)의 `학교 네트워크` 부분에 있다. 학교·부서 문서마다 이메일 인증, 계정 상태, 학교 상태, 소속 상태를 모두 확인한 뒤 역할을 따진다.
 
@@ -133,6 +138,7 @@ schools/{schoolId}                    이름, 상태(active/suspended)
 | setLeader | 학교 관리자 | 교장·교감 지정 |
 | saveDepartment / archiveDepartment | 학교 관리자 | 부서 생성·이름 변경 / 보관·다시 열기 |
 | setDeptMember | 관리자, 해당 부장 | 부서원 추가·제외 (부장 지정은 관리자만) |
+| saveSpecialRoom / archiveSpecialRoom | 학교 관리자 | 특별실 만들기·고치기 / 보관·다시 열기 |
 | requestRecovery / cancelRecovery | 소속된 교사 | 관리 되찾기 신청·취소 (밖에 있는 교사는 운영자가 준 학교 코드로 신청) |
 | rejectRecovery | 학교 관리자 | 되찾기 신청 거절 |
 | syncSchoolItem | 자동 실행 | 공개 일정 사본 생성·수정·삭제, 업무 삭제 시 `확인 필요`도 정리 |
