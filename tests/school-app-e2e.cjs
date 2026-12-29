@@ -68,9 +68,22 @@ require('../main.js');
   // 진짜 대화상자로 저장
   await js(`document.getElementById('dr-add').click();await until(()=>document.getElementById('dr-form'),'입력 창');document.getElementById('dr-title').value='교내 연수 준비';document.getElementById('dr-who').value='${uid}';document.getElementById('dr-save').click();await until(()=>!document.getElementById('dr-form')&&document.querySelector('.dr-chip[data-item]'),'저장')`);
   // 메뉴에서 찾을 수 있다
-  await js(`(await until(()=>document.querySelector('.rail-btn[data-group-key="work"]'),'업무 메뉴')).click();await until(()=>{const f=document.getElementById('menu-flyout');return !f.hidden&&f.innerText.includes('부서실')&&f.innerText.includes('우리 학교');},'메뉴 항목')`);
+  await js(`(await until(()=>document.querySelector('.rail-btn[data-group-key="school"]'),'부서실 메뉴')).click();await until(()=>{const f=document.getElementById('menu-flyout');return !f.hidden&&f.innerText.includes('부서실')&&f.innerText.includes('우리 학교');},'메뉴 항목')`);
   const shot = async n => { if (process.env.SHOTS) { await new Promise(r => setTimeout(r, 400)); fs.writeFileSync(path.join(process.env.SHOTS, n), (await win.webContents.capturePage()).toPNG()); } };
   await shot('11-app-menu.png');
+  // 저장해 둔 메뉴가 어떤 모양이든 부서실이 한 번만 들어가고, 직접 바꾼 묶음은 그대로 남는다
+  const rail = saved => js(`await window.api.setSetting('menu_groups_config',${JSON.stringify(saved === '' ? '' : JSON.stringify(saved))});await reloadTopNavigation();return [...document.querySelectorAll('#page-tabs .rail-btn')].map(b=>b.dataset.groupKey+':'+b.innerText.trim())`);
+  const basic = ['학급', '수업·평가', '기록·생기부', '부서실', '업무', '설정'];
+  const names = rows => rows.slice(1).map(r => r.split(':')[1]);
+  const groups = await js(`return APP_MENU_DEFAULTS.groups`), without = groups.filter(g => g.key !== 'school');
+  assert.deepEqual(names(await rail('')), basic);
+  assert.deepEqual(names(await rail(without)), basic);
+  const v163 = without.map(g => g.key === 'work' ? { ...g, items: ['dept_room', 'my_school', ...g.items] } : g);
+  assert.deepEqual(names(await rail(v163)), basic);
+  const mine = [{ key: 'group_9', label: '매일', items: ['todos', 'students'] }, { key: 'work', label: '내 업무', items: ['official_document'] }, { key: 'settings', label: '설정', items: ['settings'] }];
+  assert.deepEqual(names(await rail(mine)), ['매일', '부서실', '내 업무', '설정']);
+  assert.deepEqual(names(await rail([{ ...mine[0], items: ['dept_room', ...mine[0].items] }, ...mine.slice(1)])), ['매일', '내 업무', '설정']); // 이미 옮겨 둔 것은 건드리지 않는다
+  assert.deepEqual(names(await rail('')), basic);
   await js(`await navigateTo('dashboard');await navigateTo('dept_room');await until(()=>document.body.innerText.includes('교내 연수 준비'),'다시 열기')`);
   win.webContents.invalidate();
   await shot('12-app-room.png');

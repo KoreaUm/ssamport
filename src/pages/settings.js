@@ -1297,7 +1297,9 @@ function sanitizeMenuConfig(groups) {
 function parseMenuGroups(raw) {
   if (!raw) return cloneMenuGroups(DEFAULT_MENU_GROUPS);
   try {
-    return sanitizeMenuConfig(JSON.parse(raw));
+    // 저장된 구성을 읽을 때만 넣는다. 편집 중에 '부서실' 묶음을 지우면 다시 생기지 않는다.
+    const saved = JSON.parse(raw).map((group) => ({ ...group, items: Array.isArray(group.items) ? group.items : [] }));
+    return sanitizeMenuConfig(window.APP_MENU_DEFAULTS.addSchoolGroup(saved));
   } catch (error) {
     return cloneMenuGroups(DEFAULT_MENU_GROUPS);
   }

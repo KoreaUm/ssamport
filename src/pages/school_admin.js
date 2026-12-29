@@ -91,7 +91,7 @@
         <div class="settings-note">${until}까지 한 번만 쓸 수 있습니다. 이 화면을 벗어나면 다시 볼 수 없으니 지금 복사해 주세요. 요청한 선생님께만 보내 주세요.</div></div>`;
       document.getElementById('sa-copy').onclick = async () => {
         try {
-          await navigator.clipboard.writeText(`[${made.schoolName}] 쌤포트 학교 코드: ${made.code}\n쌤포트에 로그인하고 ‘업무 → 우리 학교’에서 이 코드를 넣어 주세요. 처음 넣은 선생님이 학교 관리자가 되어 부서를 만들고 다른 선생님을 초대합니다.\n${until}까지 한 번만 쓸 수 있으니 다른 분께 전달하지 말아 주세요.`);
+          await navigator.clipboard.writeText(`[${made.schoolName}] 쌤포트 학교 코드: ${made.code}\n쌤포트에 로그인하고 ‘부서실 → 우리 학교’에서 이 코드를 넣어 주세요. 처음 넣은 선생님이 학교 관리자가 되어 부서를 만들고 다른 선생님을 초대합니다.\n${until}까지 한 번만 쓸 수 있으니 다른 분께 전달하지 말아 주세요.`);
           window.toast('복사했습니다. 요청한 선생님께 보내 주세요.', 'success');
         } catch (_) { window.toast('복사하지 못했습니다. 코드를 직접 적어 주세요.', 'error'); }
       };
